@@ -465,7 +465,7 @@ pub(crate) unsafe fn neon_vld_h_rgb<const ORIGINS: u8>(
                 g_values_u8 = rgb_values.1;
                 b_values_u8 = rgb_values.0;
             }
-            a_vals = vdup_n_u8(0);
+            a_vals = vdup_n_u8(255);
         }
         YuvSourceChannels::Rgba => {
             let rgb_values = vld4_u8(ptr);
