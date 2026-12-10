@@ -592,4 +592,80 @@ mod tests {
         assert_eq!(image_bgr[center_dst + 1], 17);
         assert_eq!(image_bgr[center_dst + 2], 127);
     }
+
+    type ShuffleFn = fn(&[u8], u32, &mut [u8], u32, u32, u32) -> Result<(), YuvError>;
+
+    /// Reference: maps a source pixel to a destination pixel via channel order.
+    fn reference_pixel(src: YuvSourceChannels, dst: YuvSourceChannels, px: &[u8], out: &mut [u8]) {
+        let (r, g, b, a) = match src {
+            YuvSourceChannels::Rgb => (px[0], px[1], px[2], 255),
+            YuvSourceChannels::Bgr => (px[2], px[1], px[0], 255),
+            YuvSourceChannels::Rgba => (px[0], px[1], px[2], px[3]),
+            YuvSourceChannels::Bgra => (px[2], px[1], px[0], px[3]),
+        };
+        match dst {
+            YuvSourceChannels::Rgb => out.copy_from_slice(&[r, g, b]),
+            YuvSourceChannels::Bgr => out.copy_from_slice(&[b, g, r]),
+            YuvSourceChannels::Rgba => out.copy_from_slice(&[r, g, b, a]),
+            YuvSourceChannels::Bgra => out.copy_from_slice(&[b, g, r, a]),
+        }
+    }
+
+    /// Every width from 1 to 70 exercises the 16-px, 8-px and sub-8-px tails of
+    /// the SIMD kernels. Alpha must be opaque for every pixel when expanding
+    /// 3 → 4 channels.
+    #[test]
+    fn check_shuffle_all_widths() {
+        let cases: [(YuvSourceChannels, YuvSourceChannels, ShuffleFn); 10] = [
+            (YuvSourceChannels::Rgb, YuvSourceChannels::Rgba, rgb_to_rgba),
+            (YuvSourceChannels::Rgb, YuvSourceChannels::Bgra, rgb_to_bgra),
+            (YuvSourceChannels::Bgr, YuvSourceChannels::Rgba, bgr_to_rgba),
+            (YuvSourceChannels::Bgr, YuvSourceChannels::Bgra, bgr_to_bgra),
+            (
+                YuvSourceChannels::Rgba,
+                YuvSourceChannels::Bgra,
+                rgba_to_bgra,
+            ),
+            (
+                YuvSourceChannels::Bgra,
+                YuvSourceChannels::Rgba,
+                bgra_to_rgba,
+            ),
+            (YuvSourceChannels::Rgba, YuvSourceChannels::Rgb, rgba_to_rgb),
+            (YuvSourceChannels::Rgba, YuvSourceChannels::Bgr, rgba_to_bgr),
+            (YuvSourceChannels::Bgra, YuvSourceChannels::Rgb, bgra_to_rgb),
+            (YuvSourceChannels::Bgra, YuvSourceChannels::Bgr, bgra_to_bgr),
+        ];
+        let height = 3usize;
+        for (src_cn, dst_cn, f) in cases {
+            let sc = src_cn.get_channels_count();
+            let dc = dst_cn.get_channels_count();
+            for width in 1usize..=70 {
+                let src: Vec<u8> = (0..width * height * sc)
+                    .map(|i| (i * 7 % 251) as u8)
+                    .collect();
+                let mut dst = vec![0u8; width * height * dc];
+                f(
+                    &src,
+                    (width * sc) as u32,
+                    &mut dst,
+                    (width * dc) as u32,
+                    width as u32,
+                    height as u32,
+                )
+                .unwrap();
+                let mut expected = vec![0u8; dc];
+                for (i, (s, d)) in src.chunks_exact(sc).zip(dst.chunks_exact(dc)).enumerate() {
+                    reference_pixel(src_cn, dst_cn, s, &mut expected);
+                    assert_eq!(
+                        d,
+                        expected.as_slice(),
+                        "{src_cn:?} -> {dst_cn:?}, width {width}, pixel {}, row {}",
+                        i % width,
+                        i / width
+                    );
+                }
+            }
+        }
+    }
 }
