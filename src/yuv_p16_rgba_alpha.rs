@@ -598,11 +598,27 @@ d_cnv!(
 mod tests {
     use super::*;
 
-    #[test]
-    fn alpha_to_rgba_preserves_row_padding() {
+    type Convert = fn(
+        &YuvPlanarImageWithAlpha<u16>,
+        &mut [u8],
+        u32,
+        YuvRange,
+        YuvStandardMatrix,
+    ) -> Result<(), YuvError>;
+
+    /// Lays a sample value out in the byte order the converter reads. The
+    /// little-endian and big-endian converter variants interpret the plane
+    /// bytes as little- and big-endian respectively, which only matches a
+    /// plain `u16` on a host with the same endianness: on s390x, for
+    /// instance, a plain `512u16` reaches a little-endian converter as `2`.
+    /// The alpha plane is always read as host-native `u16`s, so its samples
+    /// need no encoding.
+    type EncodeSample = fn(u16) -> u16;
+
+    fn check_alpha_to_rgba_preserves_row_padding(convert: Convert, encode: EncodeSample) {
         let width = 9;
         let y = [0; 9];
-        let uv = [512; 9];
+        let uv = [encode(512); 9];
         let alpha = [1023; 9];
         let image = YuvPlanarImageWithAlpha {
             y_plane: &y,
@@ -619,7 +635,7 @@ mod tests {
         let mut rgba = [0xA5; 64];
         let stride = rgba.len() as u32;
 
-        i410_alpha_to_rgba(
+        convert(
             &image,
             &mut rgba,
             stride,
@@ -633,28 +649,101 @@ mod tests {
         assert_eq!(padding, [0xA5; 28]);
     }
 
-    type Convert = fn(
-        &YuvPlanarImageWithAlpha<u16>,
-        &mut [u8],
-        u32,
-        YuvRange,
-        YuvStandardMatrix,
-    ) -> Result<(), YuvError>;
+    #[test]
+    fn alpha_to_rgba_preserves_row_padding() {
+        check_alpha_to_rgba_preserves_row_padding(i410_alpha_to_rgba, u16::to_le);
+        // The big-endian variants byte-swap on little-endian hosts, exactly
+        // like the little-endian variants above do on big-endian hosts, so
+        // this exercises that path on every host instead of only on s390x.
+        #[cfg(feature = "big_endian")]
+        check_alpha_to_rgba_preserves_row_padding(i410_be_alpha_to_rgba, u16::to_be);
+    }
 
-    const CONVERTERS: [(Convert, u32, YuvChromaSubsampling); 6] = [
-        (i010_alpha_to_rgba, 10, YuvChromaSubsampling::Yuv420),
-        (i210_alpha_to_rgba, 10, YuvChromaSubsampling::Yuv422),
-        (i410_alpha_to_rgba, 10, YuvChromaSubsampling::Yuv444),
-        (i012_alpha_to_rgba, 12, YuvChromaSubsampling::Yuv420),
-        (i212_alpha_to_rgba, 12, YuvChromaSubsampling::Yuv422),
-        (i412_alpha_to_rgba, 12, YuvChromaSubsampling::Yuv444),
-    ];
+    fn converters() -> Vec<(Convert, EncodeSample, u32, YuvChromaSubsampling)> {
+        let mut cases: Vec<(Convert, EncodeSample, u32, YuvChromaSubsampling)> = vec![
+            (
+                i010_alpha_to_rgba,
+                u16::to_le,
+                10,
+                YuvChromaSubsampling::Yuv420,
+            ),
+            (
+                i210_alpha_to_rgba,
+                u16::to_le,
+                10,
+                YuvChromaSubsampling::Yuv422,
+            ),
+            (
+                i410_alpha_to_rgba,
+                u16::to_le,
+                10,
+                YuvChromaSubsampling::Yuv444,
+            ),
+            (
+                i012_alpha_to_rgba,
+                u16::to_le,
+                12,
+                YuvChromaSubsampling::Yuv420,
+            ),
+            (
+                i212_alpha_to_rgba,
+                u16::to_le,
+                12,
+                YuvChromaSubsampling::Yuv422,
+            ),
+            (
+                i412_alpha_to_rgba,
+                u16::to_le,
+                12,
+                YuvChromaSubsampling::Yuv444,
+            ),
+        ];
+        #[cfg(feature = "big_endian")]
+        {
+            let be_cases: [(Convert, EncodeSample, u32, YuvChromaSubsampling); 5] = [
+                (
+                    i010_be_alpha_to_rgba,
+                    u16::to_be,
+                    10,
+                    YuvChromaSubsampling::Yuv420,
+                ),
+                (
+                    i410_be_alpha_to_rgba,
+                    u16::to_be,
+                    10,
+                    YuvChromaSubsampling::Yuv444,
+                ),
+                (
+                    i012_be_alpha_to_rgba,
+                    u16::to_be,
+                    12,
+                    YuvChromaSubsampling::Yuv420,
+                ),
+                (
+                    i212_be_alpha_to_rgba,
+                    u16::to_be,
+                    12,
+                    YuvChromaSubsampling::Yuv422,
+                ),
+                (
+                    i412_be_alpha_to_rgba,
+                    u16::to_be,
+                    12,
+                    YuvChromaSubsampling::Yuv444,
+                ),
+            ];
+            cases.extend_from_slice(&be_cases);
+        }
+        cases
+    }
 
     /// Converts a black image whose alpha encodes `row * 16 + column + 1` and checks every
     /// pixel plus that destination padding is never touched. Destination is sized to the exact
     /// minimum `stride * (height - 1) + width * 4`, the same as `check_rgba_destination` allows.
+    #[allow(clippy::too_many_arguments)]
     fn check_converter(
         convert: Convert,
+        encode: EncodeSample,
         depth: u32,
         sampling: YuvChromaSubsampling,
         width: u32,
@@ -673,8 +762,10 @@ mod tests {
         let expected_alpha = |x: u32, y: u32| ((y * 16 + x) % 255 + 1) as u8;
 
         let y = vec![0u16; (y_stride * (height - 1) + width) as usize];
-        let uv =
-            vec![1u16 << (depth - 1); (uv_stride * (chroma_height - 1) + chroma_width) as usize];
+        let uv = vec![
+            encode(1u16 << (depth - 1));
+            (uv_stride * (chroma_height - 1) + chroma_width) as usize
+        ];
         let mut alpha = vec![0u16; (a_stride * (height - 1) + width) as usize];
         for row in 0..height {
             for x in 0..width {
@@ -728,21 +819,22 @@ mod tests {
 
     #[test]
     fn alpha_to_rgba_tightly_packed_rows() {
-        for (convert, depth, sampling) in CONVERTERS {
+        for (convert, encode, depth, sampling) in converters() {
             for width in 1..=65 {
-                check_converter(convert, depth, sampling, width, 1, 0, 0);
+                check_converter(convert, encode, depth, sampling, width, 1, 0, 0);
             }
         }
     }
 
     #[test]
     fn alpha_to_rgba_strided_rows() {
-        for (convert, depth, sampling) in CONVERTERS {
+        for (convert, encode, depth, sampling) in converters() {
             for width in [1, 2, 7, 8, 9, 15, 16, 17, 31, 33, 63, 65] {
                 for height in 1..=5 {
                     for (src_padding, dst_padding) in [(0, 0), (0, 3), (2, 0), (3, 4), (1, 7)] {
                         check_converter(
                             convert,
+                            encode,
                             depth,
                             sampling,
                             width,
