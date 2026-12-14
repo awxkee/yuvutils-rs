@@ -2,7 +2,7 @@ workspace = { members = ["app"], exclude = ["fuzz", "coeffs", "wasm"]}
 
 [package]
 name = "yuv"
-version = "0.8.22"
+version = "0.8.23"
 edition = "2021"
 description = "High performance utilities for YUV format handling and conversion."
 keywords = ["yuv", "ycbcr", "yuv2rgb", "rgb2yuv", "converter"]
@@ -16,7 +16,7 @@ rust-version = "1.82.0"
 
 [dependencies]
 num-traits = "0.2.19"
-rayon = { version = "1.10", optional = true }
+rayon = { version = "1.12", optional = true }
 fast_transpose = {  version = "0.2", optional = true }
 
 [dev-dependencies]
