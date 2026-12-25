@@ -134,28 +134,19 @@ unsafe fn yuv_to_yuy2_sse_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
             let v_pos = _uv_x;
             let y_pos = _cx;
 
-            let u_pixels;
-            let v_pixels;
-            let mut y_pixels;
+            let mut y_pixels = _mm_loadu_si128(y_plane.as_ptr().add(y_pos) as *const __m128i);
 
-            y_pixels = _mm_loadu_si128(y_plane.as_ptr().add(y_pos) as *const __m128i);
-
-            if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
+            let (u_pixels, v_pixels) = if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
                 let full_u = _mm_loadu_si128(u_plane.as_ptr().add(u_pos) as *const __m128i);
                 let full_v = _mm_loadu_si128(v_plane.as_ptr().add(v_pos) as *const __m128i);
 
-                let low_u = _mm_getlow_epi8(full_u);
-                let high_u = _mm_gethigh_epi8(full_u);
-                u_pixels = _mm_havg_epu8(low_u, high_u);
-
-                let low_v = _mm_getlow_epi8(full_v);
-                let high_v = _mm_gethigh_epi8(full_v);
-
-                v_pixels = _mm_havg_epu8(low_v, high_v);
+                (_mm_havg_epu8(full_u, full_u), _mm_havg_epu8(full_v, full_v))
             } else {
-                u_pixels = _mm_loadu_si64(u_plane.as_ptr().add(u_pos));
-                v_pixels = _mm_loadu_si64(v_plane.as_ptr().add(v_pos));
-            }
+                (
+                    _mm_loadu_si64(u_plane.as_ptr().add(u_pos)),
+                    _mm_loadu_si64(v_plane.as_ptr().add(v_pos)),
+                )
+            };
 
             y_pixels = _mm_shuffle_epi8(y_pixels, v_shuffle);
 
