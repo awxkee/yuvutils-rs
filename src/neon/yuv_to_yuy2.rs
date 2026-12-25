@@ -59,7 +59,7 @@ pub(crate) fn yuv_to_yuy2_neon_impl<const SAMPLING: u8, const YUY2_TARGET: usize
     unsafe {
         let v_shuffle = vld1q_u8(shuffle_table.as_ptr());
 
-        while cx + 32 < width as usize {
+        while cx + 32 <= width as usize {
             let u_pos = uv_x;
             let v_pos = uv_x;
             let y_pos = cx;
@@ -107,7 +107,7 @@ pub(crate) fn yuv_to_yuy2_neon_impl<const SAMPLING: u8, const YUY2_TARGET: usize
             uv_x += chroma_big_step_size;
         }
 
-        while cx + 16 < width as usize {
+        while cx + 16 <= width as usize {
             let u_pos = uv_x;
             let v_pos = uv_x;
             let y_pos = cx;

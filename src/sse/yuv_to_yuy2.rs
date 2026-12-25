@@ -84,7 +84,7 @@ unsafe fn yuv_to_yuy2_sse_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         let v_shuffle = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14,
                                                 1, 3, 5, 7, 9, 11, 13, 15);
 
-        while _cx + 32 < width as usize {
+        while _cx + 32 <= width as usize {
             let u_pos = _uv_x;
             let v_pos = _uv_x;
             let y_pos = _cx;
@@ -129,7 +129,7 @@ unsafe fn yuv_to_yuy2_sse_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
             _uv_x += chroma_big_step_size;
         }
 
-        while _cx + 16 < width as usize {
+        while _cx + 16 <= width as usize {
             let u_pos = _uv_x;
             let v_pos = _uv_x;
             let y_pos = _cx;
