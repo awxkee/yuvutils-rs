@@ -103,12 +103,10 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
             _yuy2_nav
         };
 
-    let y_plane = planar_image.y_plane.borrow_mut();
-    let u_plane = planar_image.u_plane.borrow_mut();
-    let v_plane = planar_image.v_plane.borrow_mut();
     let y_stride = planar_image.y_stride;
     let u_stride = planar_image.u_stride;
     let v_stride = planar_image.v_stride;
+    let (y_plane, u_plane, v_plane) = planar_image.projected_planes_mut(chroma_subsampling);
 
     let yuy2_width = if packed_image.width % 2 == 0 {
         2 * packed_image.width as usize
@@ -121,9 +119,9 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         #[cfg(feature = "rayon")]
         {
             iter = y_plane
-                .par_chunks_exact_mut(y_stride as usize)
-                .zip(u_plane.par_chunks_exact_mut(u_stride as usize))
-                .zip(v_plane.par_chunks_exact_mut(v_stride as usize))
+                .par_chunks_mut(y_stride as usize)
+                .zip(u_plane.par_chunks_mut(u_stride as usize))
+                .zip(v_plane.par_chunks_mut(v_stride as usize))
                 .zip(
                     packed_image
                         .yuy
@@ -133,9 +131,9 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         #[cfg(not(feature = "rayon"))]
         {
             iter = y_plane
-                .chunks_exact_mut(y_stride as usize)
-                .zip(u_plane.chunks_exact_mut(u_stride as usize))
-                .zip(v_plane.chunks_exact_mut(v_stride as usize))
+                .chunks_mut(y_stride as usize)
+                .zip(u_plane.chunks_mut(u_stride as usize))
+                .zip(v_plane.chunks_mut(v_stride as usize))
                 .zip(
                     packed_image
                         .yuy
@@ -144,9 +142,9 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         }
         iter.for_each(|(((y_dst, u_dst), v_dst), yuy2_src)| {
             let yuy2_src = &yuy2_src[..yuy2_width];
-            let y_dst = &mut y_dst[..planar_image.width as usize];
-            let u_dst = &mut u_dst[..planar_image.width as usize];
-            let v_dst = &mut v_dst[..planar_image.width as usize];
+            let y_dst = &mut y_dst[..width as usize];
+            let u_dst = &mut u_dst[..width as usize];
+            let v_dst = &mut v_dst[..width as usize];
 
             let p_offset = process_wide_row(y_dst, u_dst, v_dst, yuy2_src);
 
@@ -185,9 +183,9 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         #[cfg(feature = "rayon")]
         {
             iter = y_plane
-                .par_chunks_exact_mut(y_stride as usize)
-                .zip(u_plane.par_chunks_exact_mut(u_stride as usize))
-                .zip(v_plane.par_chunks_exact_mut(v_stride as usize))
+                .par_chunks_mut(y_stride as usize)
+                .zip(u_plane.par_chunks_mut(u_stride as usize))
+                .zip(v_plane.par_chunks_mut(v_stride as usize))
                 .zip(
                     packed_image
                         .yuy
@@ -197,9 +195,9 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         #[cfg(not(feature = "rayon"))]
         {
             iter = y_plane
-                .chunks_exact_mut(y_stride as usize)
-                .zip(u_plane.chunks_exact_mut(u_stride as usize))
-                .zip(v_plane.chunks_exact_mut(v_stride as usize))
+                .chunks_mut(y_stride as usize)
+                .zip(u_plane.chunks_mut(u_stride as usize))
+                .zip(v_plane.chunks_mut(v_stride as usize))
                 .zip(
                     packed_image
                         .yuy
@@ -208,9 +206,9 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         }
         iter.for_each(|(((y_dst, u_dst), v_dst), yuy2_src)| {
             let yuy2_src = &yuy2_src[..yuy2_width];
-            let y_dst = &mut y_dst[..planar_image.width as usize];
-            let u_dst = &mut u_dst[..(planar_image.width as usize).div_ceil(2)];
-            let v_dst = &mut v_dst[..(planar_image.width as usize).div_ceil(2)];
+            let y_dst = &mut y_dst[..width as usize];
+            let u_dst = &mut u_dst[..(width as usize).div_ceil(2)];
+            let v_dst = &mut v_dst[..(width as usize).div_ceil(2)];
 
             let p_offset = process_wide_row(y_dst, u_dst, v_dst, yuy2_src);
 
@@ -247,37 +245,40 @@ fn yuy2_to_yuv_impl<const SAMPLING: u8, const YUY2_TARGET: usize>(
         #[cfg(feature = "rayon")]
         {
             iter = y_plane
-                .par_chunks_exact_mut(y_stride as usize * 2)
-                .zip(u_plane.par_chunks_exact_mut(u_stride as usize))
-                .zip(v_plane.par_chunks_exact_mut(v_stride as usize))
+                .par_chunks_mut(y_stride as usize * 2)
+                .zip(u_plane.par_chunks_mut(u_stride as usize))
+                .zip(v_plane.par_chunks_mut(v_stride as usize))
                 .zip(
                     packed_image
                         .yuy
-                        .par_chunks_exact(packed_image.yuy_stride as usize * 2),
+                        .par_chunks(packed_image.yuy_stride as usize * 2),
                 );
         }
         #[cfg(not(feature = "rayon"))]
         {
             iter = y_plane
-                .chunks_exact_mut(y_stride as usize * 2)
-                .zip(u_plane.chunks_exact_mut(u_stride as usize))
-                .zip(v_plane.chunks_exact_mut(v_stride as usize))
+                .chunks_mut(y_stride as usize * 2)
+                .zip(u_plane.chunks_mut(u_stride as usize))
+                .zip(v_plane.chunks_mut(v_stride as usize))
                 .zip(
                     packed_image
                         .yuy
-                        .chunks_exact(packed_image.yuy_stride as usize * 2),
+                        .chunks(packed_image.yuy_stride as usize * 2),
                 );
         }
         iter.for_each(|(((y_dst, u_dst), v_dst), yuy2_src)| {
+            // SIMD writes chroma for both rows. Process the even row last so its
+            // samples are kept, matching the scalar path.
             for (y, (y_dst, yuy2)) in y_dst
-                .chunks_exact_mut(y_stride as usize)
+                .chunks_mut(y_stride as usize)
                 .zip(yuy2_src.chunks_exact(packed_image.yuy_stride as usize))
                 .enumerate()
+                .rev()
             {
                 let yuy2 = &yuy2[..yuy2_width];
-                let y_dst = &mut y_dst[..planar_image.width as usize];
-                let u_dst = &mut u_dst[..(planar_image.width as usize).div_ceil(2)];
-                let v_dst = &mut v_dst[..(planar_image.width as usize).div_ceil(2)];
+                let y_dst = &mut y_dst[..width as usize];
+                let u_dst = &mut u_dst[..(width as usize).div_ceil(2)];
+                let v_dst = &mut v_dst[..(width as usize).div_ceil(2)];
 
                 let p_offset = process_wide_row(y_dst, u_dst, v_dst, yuy2);
 
@@ -636,6 +637,12 @@ pub fn uyvy422_to_yuv422(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::images::BufferStoreMut;
+    use crate::yuy2_to_yuv_p16::{
+        uyvy422_to_yuv420_p16, vyuy422_to_yuv420_p16, yuyv422_to_yuv420_p16, yuyv422_to_yuv422_p16,
+        yuyv422_to_yuv444_p16, yvyu422_to_yuv420_p16,
+    };
+    use std::fmt::Debug;
 
     #[test]
     fn test_yuyv420() {
@@ -664,6 +671,223 @@ mod tests {
         dst.v_plane.borrow().iter().for_each(|&x| {
             assert_ne!(x, 0);
         })
+    }
+
+    #[test]
+    fn test_yuyv420_strided_rows() {
+        check_yuyv_strided_rows(
+            yuyv422_to_yuv420,
+            YuvChromaSubsampling::Yuv420,
+            Yuy2Description::YUYV,
+            0,
+            |i| (i % 251 + 1) as u8,
+        );
+    }
+
+    #[test]
+    fn test_yuyv420_p16_strided_rows() {
+        check_yuyv_strided_rows(
+            yuyv422_to_yuv420_p16,
+            YuvChromaSubsampling::Yuv420,
+            Yuy2Description::YUYV,
+            0,
+            |i| (i + 1024) as u16,
+        );
+    }
+
+    #[test]
+    fn test_yuyv422_444_strided_rows() {
+        check_yuyv_strided_rows(
+            yuyv422_to_yuv422,
+            YuvChromaSubsampling::Yuv422,
+            Yuy2Description::YUYV,
+            0,
+            |i| (i % 251 + 1) as u8,
+        );
+        check_yuyv_strided_rows(
+            yuyv422_to_yuv444,
+            YuvChromaSubsampling::Yuv444,
+            Yuy2Description::YUYV,
+            0,
+            |i| (i % 251 + 1) as u8,
+        );
+        check_yuyv_strided_rows(
+            yuyv422_to_yuv422_p16,
+            YuvChromaSubsampling::Yuv422,
+            Yuy2Description::YUYV,
+            0,
+            |i| (i + 1024) as u16,
+        );
+        check_yuyv_strided_rows(
+            yuyv422_to_yuv444_p16,
+            YuvChromaSubsampling::Yuv444,
+            Yuy2Description::YUYV,
+            0,
+            |i| (i + 1024) as u16,
+        );
+    }
+
+    #[test]
+    fn test_other_packed_orders_strided_rows() {
+        type Convert8 = fn(&mut YuvPlanarImageMut<u8>, &YuvPackedImage<u8>) -> Result<(), YuvError>;
+        type Convert16 =
+            fn(&mut YuvPlanarImageMut<u16>, &YuvPackedImage<u16>) -> Result<(), YuvError>;
+        let cases: [(Yuy2Description, Convert8, Convert16); 3] = [
+            (
+                Yuy2Description::YVYU,
+                yvyu422_to_yuv420,
+                yvyu422_to_yuv420_p16,
+            ),
+            (
+                Yuy2Description::VYUY,
+                vyuy422_to_yuv420,
+                vyuy422_to_yuv420_p16,
+            ),
+            (
+                Yuy2Description::UYVY,
+                uyvy422_to_yuv420,
+                uyvy422_to_yuv420_p16,
+            ),
+        ];
+        for (target, convert8, convert16) in cases {
+            check_yuyv_strided_rows(convert8, YuvChromaSubsampling::Yuv420, target, 0, |i| {
+                (i % 251 + 1) as u8
+            });
+            check_yuyv_strided_rows(convert16, YuvChromaSubsampling::Yuv420, target, 0, |i| {
+                (i + 1024) as u16
+            });
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum PlaneLayout {
+        Minimal,
+        Full,
+        Oversized,
+        Tight,
+    }
+
+    fn check_yuyv_strided_rows<T: Copy + Debug + PartialEq>(
+        convert: impl Fn(&mut YuvPlanarImageMut<T>, &YuvPackedImage<T>) -> Result<(), YuvError>,
+        subsampling: YuvChromaSubsampling,
+        target: Yuy2Description,
+        sentinel: T,
+        sample: impl Fn(usize) -> T,
+    ) {
+        let first_y = target.get_first_y_position();
+        let second_y = target.get_second_y_position();
+        let u_offset = target.get_u_position();
+        let v_offset = target.get_v_position();
+
+        for (width, height) in [(1usize, 1usize), (97, 4), (97, 5), (96, 5)] {
+            let is_444 = subsampling == YuvChromaSubsampling::Yuv444;
+            let chroma_width = if is_444 { width } else { width.div_ceil(2) };
+            let chroma_height = if subsampling == YuvChromaSubsampling::Yuv420 {
+                height.div_ceil(2)
+            } else {
+                height
+            };
+            let packed_min_stride = 2 * if width % 2 == 0 { width } else { width + 1 };
+            for packed_padding in [0usize, 3] {
+                let yuy_stride = packed_min_stride + packed_padding;
+                let yuy: Vec<T> = (0..yuy_stride * height).map(&sample).collect();
+                let src = YuvPackedImage {
+                    yuy: &yuy,
+                    yuy_stride: yuy_stride as u32,
+                    width: width as u32,
+                    height: height as u32,
+                };
+                for layout in [
+                    PlaneLayout::Minimal,
+                    PlaneLayout::Full,
+                    PlaneLayout::Oversized,
+                    PlaneLayout::Tight,
+                ] {
+                    let tight = matches!(layout, PlaneLayout::Tight);
+                    let y_stride = if tight { width } else { width + 2 };
+                    let u_stride = if tight {
+                        chroma_width
+                    } else {
+                        chroma_width + 3
+                    };
+                    let v_stride = if tight {
+                        chroma_width
+                    } else {
+                        chroma_width + 4
+                    };
+                    let plane = |stride: usize, width: usize, height: usize| {
+                        let len = match layout {
+                            PlaneLayout::Minimal => stride * (height - 1) + width,
+                            PlaneLayout::Full | PlaneLayout::Tight => stride * height,
+                            PlaneLayout::Oversized => stride * (height + 1) + width + 5,
+                        };
+                        BufferStoreMut::Owned(vec![sentinel; len])
+                    };
+                    let mut dst = YuvPlanarImageMut {
+                        y_plane: plane(y_stride, width, height),
+                        u_plane: plane(u_stride, chroma_width, chroma_height),
+                        v_plane: plane(v_stride, chroma_width, chroma_height),
+                        y_stride: y_stride as u32,
+                        u_stride: u_stride as u32,
+                        v_stride: v_stride as u32,
+                        width: src.width,
+                        height: src.height,
+                    };
+                    convert(&mut dst, &src).unwrap();
+
+                    let y_plane = dst.y_plane.borrow();
+                    for row in 0..height {
+                        let y_row = &y_plane[row * y_stride..row * y_stride + width];
+                        let src_row = &yuy[row * yuy_stride..];
+                        for x in 0..width {
+                            let y_offset = if x % 2 == 0 { first_y } else { second_y };
+                            assert_eq!(
+                                y_row[x],
+                                src_row[(x / 2) * 4 + y_offset],
+                                "luma at ({x}, {row})"
+                            );
+                        }
+                        let padding_end = ((row + 1) * y_stride).min(y_plane.len());
+                        assert!(y_plane[row * y_stride + width..padding_end]
+                            .iter()
+                            .all(|&value| value == sentinel));
+                    }
+                    assert!(y_plane[y_stride * (height - 1) + width..]
+                        .iter()
+                        .all(|&value| value == sentinel));
+
+                    for (plane, stride, offset) in [
+                        (dst.u_plane.borrow(), u_stride, u_offset),
+                        (dst.v_plane.borrow(), v_stride, v_offset),
+                    ] {
+                        for row in 0..chroma_height {
+                            let chroma = &plane[row * stride..row * stride + chroma_width];
+                            let src_row = if subsampling == YuvChromaSubsampling::Yuv420 {
+                                row * 2
+                            } else {
+                                row
+                            };
+                            let src_row = &yuy[src_row * yuy_stride..];
+                            for x in 0..chroma_width {
+                                let packed_x = if is_444 { x / 2 } else { x };
+                                assert_eq!(
+                                    chroma[x],
+                                    src_row[packed_x * 4 + offset],
+                                    "chroma at ({x}, {row}), packed offset {offset}"
+                                );
+                            }
+                            let padding_end = ((row + 1) * stride).min(plane.len());
+                            assert!(plane[row * stride + chroma_width..padding_end]
+                                .iter()
+                                .all(|&value| value == sentinel));
+                        }
+                        assert!(plane[stride * (chroma_height - 1) + chroma_width..]
+                            .iter()
+                            .all(|&value| value == sentinel));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
