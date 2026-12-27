@@ -177,6 +177,10 @@ pub(crate) fn yuv_to_yuy2_impl<
     };
 
     let width = planar_image.width;
+    let y_stride = planar_image.y_stride;
+    let u_stride = planar_image.u_stride;
+    let v_stride = planar_image.v_stride;
+    let (y_plane, u_plane, v_plane) = planar_image.projected_planes(chroma_subsampling);
 
     if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
         let iter;
@@ -186,21 +190,9 @@ pub(crate) fn yuv_to_yuy2_impl<
                 .yuy
                 .borrow_mut()
                 .par_chunks_exact_mut(image.yuy_stride as usize)
-                .zip(
-                    planar_image
-                        .y_plane
-                        .par_chunks_exact(planar_image.y_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .u_plane
-                        .par_chunks_exact(planar_image.u_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .v_plane
-                        .par_chunks_exact(planar_image.v_stride as usize),
-                );
+                .zip(y_plane.par_chunks(y_stride as usize))
+                .zip(u_plane.par_chunks(u_stride as usize))
+                .zip(v_plane.par_chunks(v_stride as usize));
         }
         #[cfg(not(feature = "rayon"))]
         {
@@ -208,21 +200,9 @@ pub(crate) fn yuv_to_yuy2_impl<
                 .yuy
                 .borrow_mut()
                 .chunks_exact_mut(image.yuy_stride as usize)
-                .zip(
-                    planar_image
-                        .y_plane
-                        .chunks_exact(planar_image.y_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .u_plane
-                        .chunks_exact(planar_image.u_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .v_plane
-                        .chunks_exact(planar_image.v_stride as usize),
-                );
+                .zip(y_plane.chunks(y_stride as usize))
+                .zip(u_plane.chunks(u_stride as usize))
+                .zip(v_plane.chunks(v_stride as usize));
         }
 
         iter.for_each(|(((yuy2, y_src), u_src), v_src)| {
@@ -243,7 +223,7 @@ pub(crate) fn yuv_to_yuy2_impl<
                 .zip(y_src.chunks_exact(2))
                 .zip(u_src.chunks_exact(2))
                 .zip(v_src.chunks_exact(2))
-                .skip(processed)
+                .skip(processed / 2)
             {
                 yuy2[yuy2_target.get_first_y_position()] = y_src[0];
                 yuy2[yuy2_target.get_second_y_position()] = y_src[1];
@@ -271,21 +251,9 @@ pub(crate) fn yuv_to_yuy2_impl<
                 .yuy
                 .borrow_mut()
                 .par_chunks_exact_mut(image.yuy_stride as usize)
-                .zip(
-                    planar_image
-                        .y_plane
-                        .par_chunks_exact(planar_image.y_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .u_plane
-                        .par_chunks_exact(planar_image.u_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .v_plane
-                        .par_chunks_exact(planar_image.v_stride as usize),
-                );
+                .zip(y_plane.par_chunks(y_stride as usize))
+                .zip(u_plane.par_chunks(u_stride as usize))
+                .zip(v_plane.par_chunks(v_stride as usize));
         }
         #[cfg(not(feature = "rayon"))]
         {
@@ -293,21 +261,9 @@ pub(crate) fn yuv_to_yuy2_impl<
                 .yuy
                 .borrow_mut()
                 .chunks_exact_mut(image.yuy_stride as usize)
-                .zip(
-                    planar_image
-                        .y_plane
-                        .chunks_exact(planar_image.y_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .u_plane
-                        .chunks_exact(planar_image.u_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .v_plane
-                        .chunks_exact(planar_image.v_stride as usize),
-                );
+                .zip(y_plane.chunks(y_stride as usize))
+                .zip(u_plane.chunks(u_stride as usize))
+                .zip(v_plane.chunks(v_stride as usize));
         }
 
         iter.for_each(|(((yuy2, y_src), u_src), v_src)| {
@@ -356,50 +312,26 @@ pub(crate) fn yuv_to_yuy2_impl<
             iter = image
                 .yuy
                 .borrow_mut()
-                .par_chunks_exact_mut(image.yuy_stride as usize * 2)
-                .zip(
-                    planar_image
-                        .y_plane
-                        .par_chunks_exact(planar_image.y_stride as usize * 2),
-                )
-                .zip(
-                    planar_image
-                        .u_plane
-                        .par_chunks_exact(planar_image.u_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .v_plane
-                        .par_chunks_exact(planar_image.v_stride as usize),
-                );
+                .par_chunks_mut(image.yuy_stride as usize * 2)
+                .zip(y_plane.par_chunks(y_stride as usize * 2))
+                .zip(u_plane.par_chunks(u_stride as usize))
+                .zip(v_plane.par_chunks(v_stride as usize));
         }
         #[cfg(not(feature = "rayon"))]
         {
             iter = image
                 .yuy
                 .borrow_mut()
-                .chunks_exact_mut(image.yuy_stride as usize * 2)
-                .zip(
-                    planar_image
-                        .y_plane
-                        .chunks_exact(planar_image.y_stride as usize * 2),
-                )
-                .zip(
-                    planar_image
-                        .u_plane
-                        .chunks_exact(planar_image.u_stride as usize),
-                )
-                .zip(
-                    planar_image
-                        .v_plane
-                        .chunks_exact(planar_image.v_stride as usize),
-                );
+                .chunks_mut(image.yuy_stride as usize * 2)
+                .zip(y_plane.chunks(y_stride as usize * 2))
+                .zip(u_plane.chunks(u_stride as usize))
+                .zip(v_plane.chunks(v_stride as usize));
         }
 
         iter.for_each(|(((yuy2, y_src), u_src), v_src)| {
             for (yuy2, y_src) in yuy2
                 .chunks_exact_mut(image.yuy_stride as usize)
-                .zip(y_src.chunks_exact(planar_image.y_stride as usize))
+                .zip(y_src.chunks(y_stride as usize))
             {
                 let yuy2 = &mut yuy2[..yuy2_width];
                 let y_src = &y_src[..image.width as usize];
@@ -440,66 +372,6 @@ pub(crate) fn yuv_to_yuy2_impl<
                 }
             }
         });
-
-        if planar_image.height & 1 != 0 {
-            let rem_yuy = image
-                .yuy
-                .borrow_mut()
-                .chunks_exact_mut(image.yuy_stride as usize * 2)
-                .into_remainder();
-            let rem_y = planar_image
-                .y_plane
-                .chunks_exact(planar_image.y_stride as usize * 2)
-                .remainder();
-            let last_u = planar_image
-                .u_plane
-                .chunks_exact(planar_image.u_stride as usize)
-                .last()
-                .unwrap();
-            let last_v = planar_image
-                .v_plane
-                .chunks_exact(planar_image.v_stride as usize)
-                .last()
-                .unwrap();
-
-            let processed = V::process_wide_row::<SAMPLING, YUY2_TARGET>(
-                rem_yuy,
-                rem_y,
-                last_u,
-                last_v,
-                width as usize,
-            );
-
-            let rem_yuy = &mut rem_yuy[..yuy2_width];
-            let rem_y = &rem_y[..image.width as usize];
-            let last_u = &last_u[..(image.width as usize).div_ceil(2)];
-            let last_v = &last_v[..(image.width as usize).div_ceil(2)];
-
-            for (((yuy2, y_src), u_src), v_src) in rem_yuy
-                .chunks_exact_mut(4)
-                .zip(rem_y.chunks_exact(2))
-                .zip(last_u.iter())
-                .zip(last_v.iter())
-                .skip(processed / 2)
-            {
-                yuy2[yuy2_target.get_first_y_position()] = y_src[0];
-                yuy2[yuy2_target.get_second_y_position()] = y_src[1];
-                yuy2[yuy2_target.get_u_position()] = *u_src;
-                yuy2[yuy2_target.get_v_position()] = *v_src;
-            }
-
-            if width & 1 != 0 {
-                let yuy2 = rem_yuy.chunks_exact_mut(4).last().unwrap();
-                let yuy2 = &mut yuy2[..4];
-                let last_y = rem_y.last().unwrap();
-                let last_u = last_u.last().unwrap();
-                let last_v = last_v.last().unwrap();
-                yuy2[yuy2_target.get_first_y_position()] = *last_y;
-                yuy2[yuy2_target.get_u_position()] = *last_u;
-                yuy2[yuy2_target.get_second_y_position()] = V::default();
-                yuy2[yuy2_target.get_v_position()] = *last_v;
-            }
-        }
     } else {
         unreachable!();
     }
@@ -828,4 +700,222 @@ pub fn yuv420_to_uyvy422(
         planar_image,
         packed_image,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::images::BufferStoreMut;
+    use crate::yuv_to_yuy2_p16::*;
+
+    type Convert<V> = fn(&mut YuvPackedImageMut<V>, &YuvPlanarImage<V>) -> Result<(), YuvError>;
+
+    #[derive(Clone, Copy, Debug)]
+    enum PlaneLayout {
+        Minimal,
+        Oversized,
+        Tight,
+    }
+
+    #[test]
+    fn test_yuv444_to_packed() {
+        let cases: [(Yuy2Description, Convert<u8>, Convert<u16>); 4] = [
+            (
+                Yuy2Description::YUYV,
+                yuv444_to_yuyv422,
+                yuv444_to_yuyv422_p16,
+            ),
+            (
+                Yuy2Description::YVYU,
+                yuv444_to_yvyu422,
+                yuv444_to_yvyu422_p16,
+            ),
+            (
+                Yuy2Description::VYUY,
+                yuv444_to_vyuy422,
+                yuv444_to_vyuy422_p16,
+            ),
+            (
+                Yuy2Description::UYVY,
+                yuv444_to_uyvy422,
+                yuv444_to_uyvy422_p16,
+            ),
+        ];
+        check_all(YuvChromaSubsampling::Yuv444, cases);
+    }
+
+    #[test]
+    fn test_yuv422_to_packed() {
+        let cases: [(Yuy2Description, Convert<u8>, Convert<u16>); 4] = [
+            (
+                Yuy2Description::YUYV,
+                yuv422_to_yuyv422,
+                yuv422_to_yuyv422_p16,
+            ),
+            (
+                Yuy2Description::YVYU,
+                yuv422_to_yvyu422,
+                yuv422_to_yvyu422_p16,
+            ),
+            (
+                Yuy2Description::VYUY,
+                yuv422_to_vyuy422,
+                yuv422_to_vyuy422_p16,
+            ),
+            (
+                Yuy2Description::UYVY,
+                yuv422_to_uyvy422,
+                yuv422_to_uyvy422_p16,
+            ),
+        ];
+        check_all(YuvChromaSubsampling::Yuv422, cases);
+    }
+
+    #[test]
+    fn test_yuv420_to_packed() {
+        let cases: [(Yuy2Description, Convert<u8>, Convert<u16>); 4] = [
+            (
+                Yuy2Description::YUYV,
+                yuv420_to_yuyv422,
+                yuv420_to_yuyv422_p16,
+            ),
+            (
+                Yuy2Description::YVYU,
+                yuv420_to_yvyu422,
+                yuv420_to_yvyu422_p16,
+            ),
+            (
+                Yuy2Description::VYUY,
+                yuv420_to_vyuy422,
+                yuv420_to_vyuy422_p16,
+            ),
+            (
+                Yuy2Description::UYVY,
+                yuv420_to_uyvy422,
+                yuv420_to_uyvy422_p16,
+            ),
+        ];
+        check_all(YuvChromaSubsampling::Yuv420, cases);
+    }
+
+    fn check_all(
+        subsampling: YuvChromaSubsampling,
+        cases: [(Yuy2Description, Convert<u8>, Convert<u16>); 4],
+    ) {
+        for (target, convert8, convert16) in cases {
+            check_planar_to_packed(convert8, subsampling, target, u8::MAX, |i| {
+                (i * 37 % 251 + 1) as u8
+            });
+            check_planar_to_packed(convert16, subsampling, target, u16::MAX, |i| {
+                (i * 9973 % 65521 + 1) as u16
+            });
+        }
+    }
+
+    fn check_planar_to_packed<
+        V: Copy + Debug + PartialEq + Default + AveragesIntensity<V> + 'static,
+    >(
+        convert: Convert<V>,
+        subsampling: YuvChromaSubsampling,
+        target: Yuy2Description,
+        sentinel: V,
+        sample: impl Fn(usize) -> V,
+    ) {
+        let is_444 = subsampling == YuvChromaSubsampling::Yuv444;
+        let is_420 = subsampling == YuvChromaSubsampling::Yuv420;
+
+        for width in [
+            1usize, 2, 16, 17, 32, 33, 48, 49, 64, 65, 80, 96, 97, 128, 129, 144,
+        ] {
+            for height in [1usize, 2, 4, 5] {
+                let chroma_width = if is_444 { width } else { width.div_ceil(2) };
+                let chroma_height = if is_420 { height.div_ceil(2) } else { height };
+                for layout in [
+                    PlaneLayout::Minimal,
+                    PlaneLayout::Oversized,
+                    PlaneLayout::Tight,
+                ] {
+                    let padding = if matches!(layout, PlaneLayout::Tight) {
+                        0
+                    } else {
+                        3
+                    };
+                    let plane = |stride: usize, width: usize, height: usize, seed: usize| {
+                        let len = match layout {
+                            PlaneLayout::Minimal => stride * (height - 1) + width,
+                            PlaneLayout::Oversized => stride * (height + 1) + width,
+                            PlaneLayout::Tight => stride * height,
+                        };
+                        (0..len).map(|i| sample(i + seed)).collect::<Vec<V>>()
+                    };
+                    let y_stride = width + padding;
+                    let u_stride = chroma_width + padding;
+                    let v_stride = chroma_width + padding * 2;
+                    let y_plane = plane(y_stride, width, height, 0);
+                    let u_plane = plane(u_stride, chroma_width, chroma_height, 11);
+                    let v_plane = plane(v_stride, chroma_width, chroma_height, 23);
+                    let src = YuvPlanarImage {
+                        y_plane: &y_plane,
+                        y_stride: y_stride as u32,
+                        u_plane: &u_plane,
+                        u_stride: u_stride as u32,
+                        v_plane: &v_plane,
+                        v_stride: v_stride as u32,
+                        width: width as u32,
+                        height: height as u32,
+                    };
+                    let packed_width = width.div_ceil(2) * 4;
+                    let yuy_stride = packed_width + padding;
+                    let mut dst = YuvPackedImageMut {
+                        yuy: BufferStoreMut::Owned(vec![sentinel; yuy_stride * height]),
+                        yuy_stride: yuy_stride as u32,
+                        width: width as u32,
+                        height: height as u32,
+                    };
+                    convert(&mut dst, &src).unwrap();
+
+                    for (row, packed) in dst.yuy.borrow().chunks_exact(yuy_stride).enumerate() {
+                        let chroma_row = if is_420 { row / 2 } else { row };
+                        let chroma = |plane: &[V], stride: usize, pair: usize| {
+                            let line = &plane[chroma_row * stride..][..chroma_width];
+                            if !is_444 {
+                                line[pair]
+                            } else if pair * 2 + 1 < width {
+                                line[pair * 2].averages(line[pair * 2 + 1])
+                            } else {
+                                line[pair * 2]
+                            }
+                        };
+                        let luma = &y_plane[row * y_stride..][..width];
+                        for (pair, yuy2) in packed[..packed_width].chunks_exact(4).enumerate() {
+                            let position = format!(
+                                "{width}x{height} {layout:?} {target:?}, pair {pair}, row {row}"
+                            );
+                            assert_eq!(
+                                yuy2[target.get_first_y_position()],
+                                luma[pair * 2],
+                                "first luma at {position}"
+                            );
+                            assert_eq!(
+                                yuy2[target.get_second_y_position()],
+                                luma.get(pair * 2 + 1).copied().unwrap_or_default(),
+                                "second luma at {position}"
+                            );
+                            assert_eq!(
+                                yuy2[target.get_u_position()],
+                                chroma(&u_plane, u_stride, pair),
+                                "U at {position}"
+                            );
+                            assert_eq!(
+                                yuy2[target.get_v_position()],
+                                chroma(&v_plane, v_stride, pair),
+                                "V at {position}"
+                            );
+                        }
+                        assert!(packed[packed_width..].iter().all(|&v| v == sentinel));
+                    }
+                }
+            }
+        }
+    }
 }

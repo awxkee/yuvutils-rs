@@ -71,7 +71,7 @@ pub(crate) unsafe fn yuv_to_yuy2_avx2_row_impl<const SAMPLING: u8, const YUY2_TA
         YuvChromaSubsampling::Yuv444 => 64,
     };
     unsafe {
-        while _cx + 64 < width as usize {
+        while _cx + 64 <= width as usize {
             let u_pos = _uv_x;
             let v_pos = _uv_x;
             let y_pos = _cx;

@@ -59,7 +59,7 @@ pub(crate) fn yuv_to_yuy2_neon_impl<const SAMPLING: u8, const YUY2_TARGET: usize
     unsafe {
         let v_shuffle = vld1q_u8(shuffle_table.as_ptr());
 
-        while cx + 32 < width as usize {
+        while cx + 32 <= width as usize {
             let u_pos = uv_x;
             let v_pos = uv_x;
             let y_pos = cx;
@@ -71,8 +71,14 @@ pub(crate) fn yuv_to_yuy2_neon_impl<const SAMPLING: u8, const YUY2_TARGET: usize
                 let full_v = xvld1q_u8_x2(v_plane.as_ptr().add(v_pos));
 
                 (
-                    vrhaddq_u8(full_u.0, full_u.1),
-                    vrhaddq_u8(full_v.0, full_v.1),
+                    vcombine_u8(
+                        vrshrn_n_u16::<1>(vpaddlq_u8(full_u.0)),
+                        vrshrn_n_u16::<1>(vpaddlq_u8(full_u.1)),
+                    ),
+                    vcombine_u8(
+                        vrshrn_n_u16::<1>(vpaddlq_u8(full_v.0)),
+                        vrshrn_n_u16::<1>(vpaddlq_u8(full_v.1)),
+                    ),
                 )
             } else {
                 (
@@ -101,33 +107,27 @@ pub(crate) fn yuv_to_yuy2_neon_impl<const SAMPLING: u8, const YUY2_TARGET: usize
             uv_x += chroma_big_step_size;
         }
 
-        while cx + 16 < width as usize {
+        while cx + 16 <= width as usize {
             let u_pos = uv_x;
             let v_pos = uv_x;
             let y_pos = cx;
 
-            let u_pixels;
-            let v_pixels;
-            let mut y_pixels;
+            let mut y_pixels = vld1q_u8(y_plane.as_ptr().add(y_pos));
 
-            y_pixels = vld1q_u8(y_plane.as_ptr().add(y_pos));
-
-            if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
+            let (u_pixels, v_pixels) = if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
                 let full_u = vld1q_u8(u_plane.as_ptr().add(u_pos));
                 let full_v = vld1q_u8(v_plane.as_ptr().add(v_pos));
 
-                let low_u = vget_low_u8(full_u);
-                let high_u = vget_high_u8(full_u);
-                u_pixels = vrhadd_u8(low_u, high_u);
-
-                let low_v = vget_low_u8(full_v);
-                let high_v = vget_high_u8(full_v);
-
-                v_pixels = vrhadd_u8(low_v, high_v);
+                (
+                    vrshrn_n_u16::<1>(vpaddlq_u8(full_u)),
+                    vrshrn_n_u16::<1>(vpaddlq_u8(full_v)),
+                )
             } else {
-                u_pixels = vld1_u8(u_plane.as_ptr().add(u_pos));
-                v_pixels = vld1_u8(v_plane.as_ptr().add(v_pos));
-            }
+                (
+                    vld1_u8(u_plane.as_ptr().add(u_pos)),
+                    vld1_u8(v_plane.as_ptr().add(v_pos)),
+                )
+            };
 
             y_pixels = vqtbl1q_u8(y_pixels, v_shuffle);
 
