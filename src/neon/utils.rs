@@ -666,19 +666,6 @@ pub(crate) unsafe fn vtomsbq_u16<const BIT_DEPTH: usize>(a: uint16x8_t) -> uint1
 }
 
 #[inline(always)]
-pub(crate) unsafe fn vfrommsb_u16<const BIT_DEPTH: usize>(a: uint16x4_t) -> uint16x4_t {
-    if BIT_DEPTH == 10 {
-        vshr_n_u16::<6>(a)
-    } else if BIT_DEPTH == 12 {
-        vshr_n_u16::<4>(a)
-    } else if BIT_DEPTH == 14 {
-        vshr_n_u16::<2>(a)
-    } else {
-        a
-    }
-}
-
-#[inline(always)]
 pub(crate) unsafe fn vfrommsbq_u16<const BIT_DEPTH: usize>(a: uint16x8_t) -> uint16x8_t {
     if BIT_DEPTH == 10 {
         vshrq_n_u16::<6>(a)
@@ -706,6 +693,7 @@ pub(crate) unsafe fn vpackq_n_shift16<const BIT_DEPTH: usize>(a: uint16x8_t) -> 
     }
 }
 
+#[cfg(feature = "professional_mode")]
 #[inline(always)]
 pub(crate) unsafe fn vpackuq_n_shift16<const BIT_DEPTH: usize>(a: int16x8_t) -> uint8x8_t {
     if BIT_DEPTH == 10 {
@@ -778,11 +766,6 @@ pub(crate) unsafe fn xqdmulhq_laneq_s16<const LANE: i32, const R: bool>(
     // SQ(R)DMULH is baseline NEON: FEAT_RDM only adds the fused accumulate, so
     // the product is rounded on both paths and both yield identical results.
     vqrdmulhq_laneq_s16::<LANE>(a, b)
-}
-
-#[inline(always)]
-pub(crate) unsafe fn xqdmulhq_n_s16<const R: bool>(a: int16x8_t, b: i16) -> int16x8_t {
-    vqrdmulhq_n_s16(a, b)
 }
 
 #[inline(always)]

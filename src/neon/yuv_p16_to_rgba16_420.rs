@@ -628,123 +628,37 @@ unsafe fn neon_yuv_p16_to_rgba16_row420_rdm_impl<
         u_values_l = vsubq_s16(u_values_l, uv_corr);
         v_values_l = vsubq_s16(v_values_l, uv_corr);
 
-        let u_values0 = vshlq_n_s16::<SCALE>(vzip1q_s16(u_values_l, u_values_l));
-        let v_values0 = vshlq_n_s16::<SCALE>(vzip1q_s16(v_values_l, v_values_l));
-        let u_values1 = vshlq_n_s16::<SCALE>(vzip2q_s16(u_values_l, u_values_l));
-        let v_values1 = vshlq_n_s16::<SCALE>(vzip2q_s16(v_values_l, v_values_l));
+        // Each rounded chroma contribution is shared by four 10-bit pixels.
+        // Their sums fit in i16, so the order of the additions is immaterial.
+        let u = vshlq_n_s16::<SCALE>(u_values_l);
+        let v = vshlq_n_s16::<SCALE>(v_values_l);
+        let r = vqrdmulhq_laneq_s16::<1>(v, v_weights);
+        let b = vqrdmulhq_laneq_s16::<2>(u, v_weights);
+        let g = vqrdmlahq_laneq_s16::<4>(vqrdmulhq_laneq_s16::<3>(v, v_weights), u, v_weights);
 
-        // --- row 0 ---
-        let y_values0_r0: int16x8_t = vreinterpretq_s16_u16(vqsubq_u16(
-            vreinterpretq_u16_s16(vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
-                y_ld_ptr0.get_unchecked(cx..).as_ptr(),
-            )),
-            y_corr,
-        ));
-        let y_values1_r0: int16x8_t = vreinterpretq_s16_u16(vqsubq_u16(
-            vreinterpretq_u16_s16(vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
-                y_ld_ptr0.get_unchecked((cx + 8)..).as_ptr(),
-            )),
-            y_corr,
-        ));
-
-        let y_high0_r0 =
-            vqrdmulhq_laneq_s16::<0>(vexpand_high_bp_by_2::<BIT_DEPTH>(y_values0_r0), v_weights);
-        let y_high1_r0 =
-            vqrdmulhq_laneq_s16::<0>(vexpand_high_bp_by_2::<BIT_DEPTH>(y_values1_r0), v_weights);
-
-        let r_vals0_r0 = vqrdmlahq_laneq_s16::<1>(y_high0_r0, v_values0, v_weights);
-        let b_vals0_r0 = vqrdmlahq_laneq_s16::<2>(y_high0_r0, u_values0, v_weights);
-        let g_vals0_r0 = vqrdmlahq_laneq_s16::<4>(
-            vqrdmlahq_laneq_s16::<3>(y_high0_r0, v_values0, v_weights),
-            u_values0,
-            v_weights,
-        );
-        let r_vals1_r0 = vqrdmlahq_laneq_s16::<1>(y_high1_r0, v_values1, v_weights);
-        let b_vals1_r0 = vqrdmlahq_laneq_s16::<2>(y_high1_r0, u_values1, v_weights);
-        let g_vals1_r0 = vqrdmlahq_laneq_s16::<4>(
-            vqrdmlahq_laneq_s16::<3>(y_high1_r0, v_values1, v_weights),
-            u_values1,
-            v_weights,
-        );
-
-        let r_values0_r0 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(r_vals0_r0, zeros)), v_alpha);
-        let g_values0_r0 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(g_vals0_r0, zeros)), v_alpha);
-        let b_values0_r0 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(b_vals0_r0, zeros)), v_alpha);
-        let r_values1_r0 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(r_vals1_r0, zeros)), v_alpha);
-        let g_values1_r0 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(g_vals1_r0, zeros)), v_alpha);
-        let b_values1_r0 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(b_vals1_r0, zeros)), v_alpha);
-
-        neon_store_rgb16::<DESTINATION_CHANNELS>(
-            rgba0.get_unchecked_mut(cx * channels..).as_mut_ptr(),
-            r_values0_r0,
-            g_values0_r0,
-            b_values0_r0,
-            v_alpha,
-        );
-        neon_store_rgb16::<DESTINATION_CHANNELS>(
-            rgba0.get_unchecked_mut((cx + 8) * channels..).as_mut_ptr(),
-            r_values1_r0,
-            g_values1_r0,
-            b_values1_r0,
-            v_alpha,
-        );
-
-        // --- row 1 (same chroma u_values0/1, v_values0/1) ---
-        let y_values0_r1: int16x8_t = vreinterpretq_s16_u16(vqsubq_u16(
-            vreinterpretq_u16_s16(vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
-                y_ld_ptr1.get_unchecked(cx..).as_ptr(),
-            )),
-            y_corr,
-        ));
-        let y_values1_r1: int16x8_t = vreinterpretq_s16_u16(vqsubq_u16(
-            vreinterpretq_u16_s16(vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
-                y_ld_ptr1.get_unchecked((cx + 8)..).as_ptr(),
-            )),
-            y_corr,
-        ));
-
-        let y_high0_r1 =
-            vqrdmulhq_laneq_s16::<0>(vexpand_high_bp_by_2::<BIT_DEPTH>(y_values0_r1), v_weights);
-        let y_high1_r1 =
-            vqrdmulhq_laneq_s16::<0>(vexpand_high_bp_by_2::<BIT_DEPTH>(y_values1_r1), v_weights);
-
-        let r_vals0_r1 = vqrdmlahq_laneq_s16::<1>(y_high0_r1, v_values0, v_weights);
-        let b_vals0_r1 = vqrdmlahq_laneq_s16::<2>(y_high0_r1, u_values0, v_weights);
-        let g_vals0_r1 = vqrdmlahq_laneq_s16::<4>(
-            vqrdmlahq_laneq_s16::<3>(y_high0_r1, v_values0, v_weights),
-            u_values0,
-            v_weights,
-        );
-        let r_vals1_r1 = vqrdmlahq_laneq_s16::<1>(y_high1_r1, v_values1, v_weights);
-        let b_vals1_r1 = vqrdmlahq_laneq_s16::<2>(y_high1_r1, u_values1, v_weights);
-        let g_vals1_r1 = vqrdmlahq_laneq_s16::<4>(
-            vqrdmlahq_laneq_s16::<3>(y_high1_r1, v_values1, v_weights),
-            u_values1,
-            v_weights,
-        );
-
-        let r_values0_r1 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(r_vals0_r1, zeros)), v_alpha);
-        let g_values0_r1 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(g_vals0_r1, zeros)), v_alpha);
-        let b_values0_r1 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(b_vals0_r1, zeros)), v_alpha);
-        let r_values1_r1 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(r_vals1_r1, zeros)), v_alpha);
-        let g_values1_r1 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(g_vals1_r1, zeros)), v_alpha);
-        let b_values1_r1 = vminq_u16(vreinterpretq_u16_s16(vmaxq_s16(b_vals1_r1, zeros)), v_alpha);
-
-        neon_store_rgb16::<DESTINATION_CHANNELS>(
-            rgba1.get_unchecked_mut(cx * channels..).as_mut_ptr(),
-            r_values0_r1,
-            g_values0_r1,
-            b_values0_r1,
-            v_alpha,
-        );
-        neon_store_rgb16::<DESTINATION_CHANNELS>(
-            rgba1.get_unchecked_mut((cx + 8) * channels..).as_mut_ptr(),
-            r_values1_r1,
-            g_values1_r1,
-            b_values1_r1,
-            v_alpha,
-        );
-
+        let chroma = [
+            [vzip1q_s16(r, r), vzip1q_s16(g, g), vzip1q_s16(b, b)],
+            [vzip2q_s16(r, r), vzip2q_s16(g, g), vzip2q_s16(b, b)],
+        ];
+        for (src, dst) in [(y_ld_ptr0, &mut *rgba0), (y_ld_ptr1, &mut *rgba1)] {
+            for (i, &[r, g, b]) in chroma.iter().enumerate() {
+                let x = cx + i * 8;
+                let y =
+                    vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(src.as_ptr().add(x));
+                let y = vreinterpretq_s16_u16(vqsubq_u16(vreinterpretq_u16_s16(y), y_corr));
+                let y = vreinterpretq_u16_s16(vqrdmulhq_laneq_s16::<0>(
+                    vexpand_high_bp_by_2::<BIT_DEPTH>(y),
+                    v_weights,
+                ));
+                neon_store_rgb16::<DESTINATION_CHANNELS>(
+                    dst.as_mut_ptr().add(x * channels),
+                    vminq_u16(vsqaddq_u16(y, r), v_alpha),
+                    vminq_u16(vsqaddq_u16(y, g), v_alpha),
+                    vminq_u16(vsqaddq_u16(y, b), v_alpha),
+                    v_alpha,
+                );
+            }
+        }
         cx += 16;
         ux += 8;
     }

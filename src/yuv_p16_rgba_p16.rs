@@ -727,6 +727,26 @@ fn yuv_p16_to_image_p16_ant<
     let rgba16 =
         projected_rgba_plane_mut(rgba16, image.width, image.height, rgba_stride, dst_chans);
 
+    if BIT_DEPTH == 10
+        && !cfg!(feature = "rayon")
+        && image.has_contiguous_rows(chroma_subsampling)
+        && rgba_stride as usize == image.width as usize * channels
+    {
+        if let Ok(len) = u32::try_from(y_plane.len()) {
+            if wide_row_handler.handle_row(
+                y_plane,
+                u_plane,
+                v_plane,
+                rgba16,
+                len,
+                chroma_range,
+                &transform,
+            ) {
+                return Ok(());
+            }
+        }
+    }
+
     if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
         let iter;
         #[cfg(feature = "rayon")]
@@ -1469,6 +1489,76 @@ mod tests {
     use super::*;
     use crate::{rgb10_to_i010, rgb10_to_i210, rgb10_to_i410, YuvPlanarImageMut};
     use rand::RngExt;
+
+    #[test]
+    fn planar_10_bit_subsampling_and_tails() {
+        use crate::{i010_to_rgba, i210_to_rgba, i410_to_rgba};
+        type Decode<T> = fn(
+            &YuvPlanarImage<u16>,
+            &mut [T],
+            u32,
+            YuvRange,
+            YuvStandardMatrix,
+        ) -> Result<(), YuvError>;
+        let cases: [(usize, usize, Decode<u8>, Decode<u16>); 3] = [
+            (2, 2, i010_to_rgba, i010_to_rgba10),
+            (2, 1, i210_to_rgba, i210_to_rgba10),
+            (1, 1, i410_to_rgba, i410_to_rgba10),
+        ];
+        for (dx, dy, to8, to10) in cases {
+            for w in [1usize, 7, 8, 15, 16, 17, 30, 31, 32, 33, 63, 64, 65] {
+                for h in [3usize, 4] {
+                    let cw = w.div_ceil(dx);
+                    let ch = h.div_ceil(dy);
+                    // The padded image ends immediately after its last sample.
+                    let plane = |width, height, pad, step| {
+                        (0..height)
+                            .flat_map(|row| {
+                                let stride = if row + 1 == height {
+                                    width
+                                } else {
+                                    width + pad
+                                };
+                                (0..stride).map(move |x| (((row * width + x) * step) % 1024) as u16)
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let run = |pad| {
+                        let image = YuvPlanarImage {
+                            y_plane: &plane(w, h, pad, 173usize),
+                            y_stride: (w + pad) as _,
+                            u_plane: &plane(cw, ch, pad, 317usize),
+                            u_stride: (cw + pad) as _,
+                            v_plane: &plane(cw, ch, pad, 71usize),
+                            v_stride: (cw + pad) as _,
+                            width: w as _,
+                            height: h as _,
+                        };
+                        let mut rgba8 = vec![0; w * h * 4];
+                        let mut rgba10 = vec![0; w * h * 4];
+                        to8(
+                            &image,
+                            &mut rgba8,
+                            4 * w as u32,
+                            YuvRange::Limited,
+                            YuvStandardMatrix::Bt709,
+                        )
+                        .unwrap();
+                        to10(
+                            &image,
+                            &mut rgba10,
+                            4 * w as u32,
+                            YuvRange::Limited,
+                            YuvStandardMatrix::Bt709,
+                        )
+                        .unwrap();
+                        (rgba8, rgba10)
+                    };
+                    assert_eq!(run(0), run(5), "{w}x{h} chroma step {dx}x{dy}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_yuv444_p16_round_trip_full_range() {

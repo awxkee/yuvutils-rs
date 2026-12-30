@@ -27,6 +27,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+use super::yuv_to_rgba::{expand_luma, load_chroma_422};
 use crate::internals::ProcessedOffset;
 use crate::neon::utils::*;
 use crate::yuv_support::{CbCrInverseTransform, YuvChromaRange, YuvSourceChannels};
@@ -35,7 +36,10 @@ use std::arch::aarch64::*;
 #[cfg(feature = "rdm")]
 #[target_feature(enable = "rdm")]
 /// Special path for Planar YUV 4:2:0 for aarch64 with RDM available
-pub(crate) unsafe fn neon_yuv_to_rgba_row_rdm420<const DESTINATION_CHANNELS: u8>(
+pub(crate) unsafe fn neon_yuv_to_rgba_row_rdm420<
+    const DESTINATION_CHANNELS: u8,
+    const FULL: bool,
+>(
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
     y_plane0: &[u8],
@@ -48,13 +52,13 @@ pub(crate) unsafe fn neon_yuv_to_rgba_row_rdm420<const DESTINATION_CHANNELS: u8>
     start_ux: usize,
     width: usize,
 ) -> ProcessedOffset {
-    neon_yuv_to_rgba_row420_impl::<DESTINATION_CHANNELS, true>(
+    neon_yuv_to_rgba_row420_impl::<DESTINATION_CHANNELS, FULL, true>(
         range, transform, y_plane0, y_plane1, u_plane, v_plane, rgba0, rgba1, start_cx, start_ux,
         width,
     )
 }
 
-pub(crate) unsafe fn neon_yuv_to_rgba_row420<const DESTINATION_CHANNELS: u8>(
+pub(crate) unsafe fn neon_yuv_to_rgba_row420<const DESTINATION_CHANNELS: u8, const FULL: bool>(
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
     y_plane0: &[u8],
@@ -67,14 +71,99 @@ pub(crate) unsafe fn neon_yuv_to_rgba_row420<const DESTINATION_CHANNELS: u8>(
     start_ux: usize,
     width: usize,
 ) -> ProcessedOffset {
-    neon_yuv_to_rgba_row420_impl::<DESTINATION_CHANNELS, false>(
+    neon_yuv_to_rgba_row420_impl::<DESTINATION_CHANNELS, FULL, false>(
         range, transform, y_plane0, y_plane1, u_plane, v_plane, rgba0, rgba1, start_cx, start_ux,
         width,
     )
 }
 
 #[inline(always)]
-unsafe fn neon_yuv_to_rgba_row420_impl<const DESTINATION_CHANNELS: u8, const R: bool>(
+pub(super) unsafe fn convert_420_16<
+    const DESTINATION_CHANNELS: u8,
+    const FULL: bool,
+    const R: bool,
+>(
+    dst0: *mut u8,
+    dst1: *mut u8,
+    vl0: uint8x16_t,
+    vl1: uint8x16_t,
+    u: int8x16_t,
+    v: int8x16_t,
+    y_corr: uint8x16_t,
+    v_weights: int16x8_t,
+) {
+    const SCALE: i32 = 2;
+    let v_alpha = vdupq_n_u8(255);
+    let u_high = vshll_high_n_s8::<SCALE>(u);
+    let v_high = vshll_high_n_s8::<SCALE>(v);
+    let (y_low0, y_high0) = expand_luma::<FULL, R>(vl0, y_corr, v_weights);
+    let (y_low1, y_high1) = expand_luma::<FULL, R>(vl1, y_corr, v_weights);
+
+    let g_coeff_hi = xqdmlahq_laneq_s16::<4, R>(
+        xqdmulhq_laneq_s16::<3, R>(v_high, v_weights),
+        u_high,
+        v_weights,
+    );
+
+    let rhc0 = xqdmlahq_laneq_s16::<1, R>(y_high0, v_high, v_weights);
+    let bhc0 = xqdmlahq_laneq_s16::<2, R>(y_high0, u_high, v_weights);
+    let ghc0 = vsubq_s16(y_high0, g_coeff_hi);
+
+    let rhc1 = xqdmlahq_laneq_s16::<1, R>(y_high1, v_high, v_weights);
+    let bhc1 = xqdmlahq_laneq_s16::<2, R>(y_high1, u_high, v_weights);
+    let ghc1 = vsubq_s16(y_high1, g_coeff_hi);
+
+    let r_high0 = vqmovun_s16(rhc0);
+    let b_high0 = vqmovun_s16(bhc0);
+    let g_high0 = vqmovun_s16(ghc0);
+
+    let r_high1 = vqmovun_s16(rhc1);
+    let b_high1 = vqmovun_s16(bhc1);
+    let g_high1 = vqmovun_s16(ghc1);
+
+    let u_low = vshll_n_s8::<SCALE>(vget_low_s8(u));
+    let v_low = vshll_n_s8::<SCALE>(vget_low_s8(v));
+
+    let g_coeff_lo = xqdmlahq_laneq_s16::<4, R>(
+        xqdmulhq_laneq_s16::<3, R>(v_low, v_weights),
+        u_low,
+        v_weights,
+    );
+
+    let rlc0 = xqdmlahq_laneq_s16::<1, R>(y_low0, v_low, v_weights);
+    let blc0 = xqdmlahq_laneq_s16::<2, R>(y_low0, u_low, v_weights);
+    let glc0 = vsubq_s16(y_low0, g_coeff_lo);
+
+    let rlc1 = xqdmlahq_laneq_s16::<1, R>(y_low1, v_low, v_weights);
+    let blc1 = xqdmlahq_laneq_s16::<2, R>(y_low1, u_low, v_weights);
+    let glc1 = vsubq_s16(y_low1, g_coeff_lo);
+
+    let r_low0 = vqmovun_s16(rlc0);
+    let b_low0 = vqmovun_s16(blc0);
+    let g_low0 = vqmovun_s16(glc0);
+
+    let r_low1 = vqmovun_s16(rlc1);
+    let b_low1 = vqmovun_s16(blc1);
+    let g_low1 = vqmovun_s16(glc1);
+
+    let r_values0 = vcombine_u8(r_low0, r_high0);
+    let g_values0 = vcombine_u8(g_low0, g_high0);
+    let b_values0 = vcombine_u8(b_low0, b_high0);
+
+    let r_values1 = vcombine_u8(r_low1, r_high1);
+    let g_values1 = vcombine_u8(g_low1, g_high1);
+    let b_values1 = vcombine_u8(b_low1, b_high1);
+
+    neon_store_rgb8::<DESTINATION_CHANNELS>(dst0, r_values0, g_values0, b_values0, v_alpha);
+    neon_store_rgb8::<DESTINATION_CHANNELS>(dst1, r_values1, g_values1, b_values1, v_alpha);
+}
+
+#[inline(always)]
+unsafe fn neon_yuv_to_rgba_row420_impl<
+    const DESTINATION_CHANNELS: u8,
+    const FULL: bool,
+    const R: bool,
+>(
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
     y_plane0: &[u8],
@@ -119,105 +208,18 @@ unsafe fn neon_yuv_to_rgba_row420_impl<const DESTINATION_CHANNELS: u8, const R: 
         let vl0 = vld1q_u8(y_plane0.get_unchecked(cx..).as_ptr());
         let vl1 = vld1q_u8(y_plane1.get_unchecked(cx..).as_ptr());
 
-        let mut u_values = vld1_u8(u_ptr.add(uv_x));
-        let mut v_values = vld1_u8(v_ptr.add(uv_x));
-
-        u_values = vsub_u8(u_values, vget_low_u8(uv_corr));
-        v_values = vsub_u8(v_values, vget_low_u8(uv_corr));
-
-        let y_values0 = vqsubq_u8(vl0, y_corr);
-        let y_values1 = vqsubq_u8(vl1, y_corr);
-
-        let u_high_u8 = vreinterpret_s8_u8(vzip2_u8(u_values, u_values));
-        let v_high_u8 = vreinterpret_s8_u8(vzip2_u8(v_values, v_values));
-        let u_low_u8 = vreinterpret_s8_u8(vzip1_u8(u_values, u_values));
-        let v_low_u8 = vreinterpret_s8_u8(vzip1_u8(v_values, v_values));
-
-        let u_high = vshll_n_s8::<SCALE>(u_high_u8);
-        let v_high = vshll_n_s8::<SCALE>(v_high_u8);
-
-        let y_v_shl0 = vexpand_high_8_to_10(y_values0);
-        let y_v_shl1 = vexpand_high_8_to_10(y_values1);
-        let y_high0 = xqdmulhq_laneq_s16::<0, R>(vreinterpretq_s16_u16(y_v_shl0), v_weights);
-        let y_high1 = xqdmulhq_laneq_s16::<0, R>(vreinterpretq_s16_u16(y_v_shl1), v_weights);
-
-        let g_coeff_hi = xqdmlahq_laneq_s16::<4, R>(
-            xqdmulhq_laneq_s16::<3, R>(v_high, v_weights),
-            u_high,
+        let u = load_chroma_422(u_ptr.add(uv_x), uv_corr);
+        let v = load_chroma_422(v_ptr.add(uv_x), uv_corr);
+        convert_420_16::<DESTINATION_CHANNELS, FULL, R>(
+            rgba0.as_mut_ptr().add(cx * channels),
+            rgba1.as_mut_ptr().add(cx * channels),
+            vl0,
+            vl1,
+            u,
+            v,
+            y_corr,
             v_weights,
         );
-
-        let rhc0 = xqdmlahq_laneq_s16::<1, R>(y_high0, v_high, v_weights);
-        let bhc0 = xqdmlahq_laneq_s16::<2, R>(y_high0, u_high, v_weights);
-        let ghc0 = vsubq_s16(y_high0, g_coeff_hi);
-
-        let rhc1 = xqdmlahq_laneq_s16::<1, R>(y_high1, v_high, v_weights);
-        let bhc1 = xqdmlahq_laneq_s16::<2, R>(y_high1, u_high, v_weights);
-        let ghc1 = vsubq_s16(y_high1, g_coeff_hi);
-
-        let r_high0 = vqmovun_s16(rhc0);
-        let b_high0 = vqmovun_s16(bhc0);
-        let g_high0 = vqmovun_s16(ghc0);
-
-        let r_high1 = vqmovun_s16(rhc1);
-        let b_high1 = vqmovun_s16(bhc1);
-        let g_high1 = vqmovun_s16(ghc1);
-
-        let u_low = vshll_n_s8::<SCALE>(u_low_u8);
-        let v_low = vshll_n_s8::<SCALE>(v_low_u8);
-
-        let y_v_shl0 = vexpand8_to_10(vget_low_u8(y_values0));
-        let y_v_shl1 = vexpand8_to_10(vget_low_u8(y_values1));
-        let y_low0 = xqdmulhq_laneq_s16::<0, R>(vreinterpretq_s16_u16(y_v_shl0), v_weights);
-        let y_low1 = xqdmulhq_laneq_s16::<0, R>(vreinterpretq_s16_u16(y_v_shl1), v_weights);
-
-        let g_coeff_lo = xqdmlahq_laneq_s16::<4, R>(
-            xqdmulhq_laneq_s16::<3, R>(v_low, v_weights),
-            u_low,
-            v_weights,
-        );
-
-        let rlc0 = xqdmlahq_laneq_s16::<1, R>(y_low0, v_low, v_weights);
-        let blc0 = xqdmlahq_laneq_s16::<2, R>(y_low0, u_low, v_weights);
-        let glc0 = vsubq_s16(y_low0, g_coeff_lo);
-
-        let rlc1 = xqdmlahq_laneq_s16::<1, R>(y_low1, v_low, v_weights);
-        let blc1 = xqdmlahq_laneq_s16::<2, R>(y_low1, u_low, v_weights);
-        let glc1 = vsubq_s16(y_low1, g_coeff_lo);
-
-        let r_low0 = vqmovun_s16(rlc0);
-        let b_low0 = vqmovun_s16(blc0);
-        let g_low0 = vqmovun_s16(glc0);
-
-        let r_low1 = vqmovun_s16(rlc1);
-        let b_low1 = vqmovun_s16(blc1);
-        let g_low1 = vqmovun_s16(glc1);
-
-        let r_values0 = vcombine_u8(r_low0, r_high0);
-        let g_values0 = vcombine_u8(g_low0, g_high0);
-        let b_values0 = vcombine_u8(b_low0, b_high0);
-
-        let r_values1 = vcombine_u8(r_low1, r_high1);
-        let g_values1 = vcombine_u8(g_low1, g_high1);
-        let b_values1 = vcombine_u8(b_low1, b_high1);
-
-        let dst_shift = cx * channels;
-
-        neon_store_rgb8::<DESTINATION_CHANNELS>(
-            rgba0.get_unchecked_mut(dst_shift..).as_mut_ptr(),
-            r_values0,
-            g_values0,
-            b_values0,
-            v_alpha,
-        );
-        neon_store_rgb8::<DESTINATION_CHANNELS>(
-            rgba1.get_unchecked_mut(dst_shift..).as_mut_ptr(),
-            r_values1,
-            g_values1,
-            b_values1,
-            v_alpha,
-        );
-
         cx += 16;
         uv_x += 8;
     }

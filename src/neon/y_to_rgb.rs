@@ -26,192 +26,81 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-
-use crate::neon::utils::*;
 use crate::yuv_support::{CbCrInverseTransform, YuvChromaRange, YuvSourceChannels};
 use std::arch::aarch64::*;
 
-#[cfg(feature = "rdm")]
-#[target_feature(enable = "rdm")]
-pub(crate) unsafe fn neon_y_to_rgb_row_rdm<const DESTINATION_CHANNELS: u8>(
+pub(crate) unsafe fn neon_y_to_rgb_row<const CN: u8, const ALPHA: bool, const LIMITED: bool>(
+    y: &[u8],
+    a: &[u8],
+    dst: &mut [u8],
     range: &YuvChromaRange,
-    transform: &CbCrInverseTransform<i32>,
-    y_plane: &[u8],
-    rgba: &mut [u8],
-    start_cx: usize,
-    width: usize,
+    t: &CbCrInverseTransform<i32>,
 ) {
-    neon_y_to_rgb_row_impl::<DESTINATION_CHANNELS, true>(
-        range, transform, y_plane, rgba, start_cx, width,
-    );
-}
-
-pub(crate) unsafe fn neon_y_to_rgb_row<const DESTINATION_CHANNELS: u8>(
-    range: &YuvChromaRange,
-    transform: &CbCrInverseTransform<i32>,
-    y_plane: &[u8],
-    rgba: &mut [u8],
-    start_cx: usize,
-    width: usize,
-) {
-    neon_y_to_rgb_row_impl::<DESTINATION_CHANNELS, false>(
-        range, transform, y_plane, rgba, start_cx, width,
-    );
-}
-
-#[inline(always)]
-unsafe fn neon_y_to_rgb_row_impl<const DESTINATION_CHANNELS: u8, const R: bool>(
-    range: &YuvChromaRange,
-    transform: &CbCrInverseTransform<i32>,
-    y_plane: &[u8],
-    rgba: &mut [u8],
-    start_cx: usize,
-    width: usize,
-) {
-    let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
-    let channels = destination_channels.get_channels_count();
-
-    let rgba_ptr = rgba.as_mut_ptr();
-
-    let y_corr = vdupq_n_u8(range.bias_y as u8);
-    let v_alpha = vdupq_n_u8(255u8);
-
-    let mut cx = start_cx;
-
-    while cx + 32 <= width {
-        let y_vals = xvld1q_u8_x2(y_plane.get_unchecked(cx..).as_ptr());
-        let y_values0 = vqsubq_u8(y_vals.0, y_corr);
-        let y_values1 = vqsubq_u8(y_vals.1, y_corr);
-
-        let yh0 = vexpand_high_8_to_10(y_values0);
-        let yl0 = vexpand8_to_10(vget_low_u8(y_values0));
-        let yh1 = vexpand_high_8_to_10(y_values1);
-        let yl1 = vexpand8_to_10(vget_low_u8(y_values1));
-
-        let y_high0 = xqdmulhq_n_s16::<R>(vreinterpretq_s16_u16(yh0), transform.y_coef as i16);
-        let y_low0 = xqdmulhq_n_s16::<R>(vreinterpretq_s16_u16(yl0), transform.y_coef as i16);
-        let y_high1 = xqdmulhq_n_s16::<R>(vreinterpretq_s16_u16(yh1), transform.y_coef as i16);
-        let y_low1 = xqdmulhq_n_s16::<R>(vreinterpretq_s16_u16(yl1), transform.y_coef as i16);
-
-        let r_high0 = vqmovun_s16(y_high0);
-        let r_high1 = vqmovun_s16(y_high1);
-
-        let r_low0 = vqmovun_s16(y_low0);
-        let r_low1 = vqmovun_s16(y_low1);
-
-        let r_values0 = vcombine_u8(r_low0, r_high0);
-        let r_values1 = vcombine_u8(r_low1, r_high1);
-
-        let dst_shift = cx * channels;
-
-        neon_store_rgb8::<DESTINATION_CHANNELS>(
-            rgba_ptr.add(dst_shift),
-            r_values0,
-            r_values0,
-            r_values0,
-            v_alpha,
+    if y.len() < 16 {
+        return crate::y_to_rgb::short_gray_row::<_, 16>(
+            neon_y_to_rgb_row::<CN, ALPHA, LIMITED>,
+            y,
+            a,
+            dst,
+            range,
+            t,
         );
-
-        neon_store_rgb8::<DESTINATION_CHANNELS>(
-            rgba_ptr.add(dst_shift + channels * 16),
-            r_values1,
-            r_values1,
-            r_values1,
-            v_alpha,
-        );
-
-        cx += 32;
     }
-
-    while cx + 16 <= width {
-        let y_values = vqsubq_u8(vld1q_u8(y_plane.get_unchecked(cx..).as_ptr()), y_corr);
-
-        let yh = vexpand_high_8_to_10(y_values);
-        let yl = vexpand8_to_10(vget_low_u8(y_values));
-
-        let y_high = xqdmulhq_n_s16::<R>(vreinterpretq_s16_u16(yh), transform.y_coef as i16);
-        let y_low = xqdmulhq_n_s16::<R>(vreinterpretq_s16_u16(yl), transform.y_coef as i16);
-
-        let r_high = vqmovun_s16(y_high);
-
-        let r_low = vqmovun_s16(y_low);
-
-        let r_values = vcombine_u8(r_low, r_high);
-
-        let dst_shift = cx * channels;
-
-        neon_store_rgb8::<DESTINATION_CHANNELS>(
-            rgba_ptr.add(dst_shift),
-            r_values,
-            r_values,
-            r_values,
-            v_alpha,
-        );
-
-        cx += 16;
+    let channels = YuvSourceChannels::from(CN).get_channels_count();
+    let bias = vdupq_n_u8(range.bias_y as u8);
+    let max = vdupq_n_u8(255);
+    let scale = |l: uint8x16_t| {
+        let hi = vreinterpretq_s16_u16(vshll_high_n_u8::<2>(l));
+        let lo = vreinterpretq_s16_u16(vshll_n_u8::<2>(vget_low_u8(l)));
+        (hi, lo)
+    };
+    let round = |v| vqrdmulhq_n_s16(v, t.y_coef as i16);
+    let mut x = 0;
+    while x + 32 <= y.len() {
+        let l = super::utils::xvld1q_u8_x2(y.as_ptr().add(x));
+        let (v, w) = if LIMITED {
+            let x0 = vqsubq_u8(l.0, bias);
+            let x1 = vqsubq_u8(l.1, bias);
+            let (h0, l0) = scale(x0);
+            let (h1, l1) = scale(x1);
+            let h0 = round(h0);
+            let l0 = round(l0);
+            let h1 = round(h1);
+            let l1 = round(l1);
+            let h0 = vqmovun_s16(h0);
+            let h1 = vqmovun_s16(h1);
+            let l0 = vqmovun_s16(l0);
+            let l1 = vqmovun_s16(l1);
+            (vcombine_u8(l0, h0), vcombine_u8(l1, h1))
+        } else {
+            (l.0, l.1)
+        };
+        let (a0, a1) = if ALPHA {
+            let pair = super::utils::xvld1q_u8_x2(a.as_ptr().add(x));
+            (pair.0, pair.1)
+        } else {
+            (max, max)
+        };
+        let ptr = dst.as_mut_ptr().add(x * channels);
+        super::utils::neon_store_rgb8::<CN>(ptr, v, v, v, a0);
+        super::utils::neon_store_rgb8::<CN>(ptr.add(16 * channels), w, w, w, a1);
+        x += 32;
     }
-
-    while cx + 8 <= width {
-        let y_values = vqsub_u8(
-            vld1_u8(y_plane.get_unchecked(cx..).as_ptr()),
-            vget_low_u8(y_corr),
-        );
-
-        let y_high = xqdmulhq_n_s16::<R>(
-            vreinterpretq_s16_u16(vexpand8_to_10(y_values)),
-            transform.y_coef as i16,
-        );
-
-        let r_vl = vqmovun_s16(y_high);
-
-        let dst_shift = cx * channels;
-
-        neon_store_half_rgb8::<DESTINATION_CHANNELS>(
-            rgba_ptr.add(dst_shift),
-            r_vl,
-            r_vl,
-            r_vl,
-            vget_low_u8(v_alpha),
-        );
-
-        cx += 8;
-    }
-
-    if cx < width {
-        let diff = width - cx;
-        assert!(diff <= 8);
-
-        let mut y_buffer: [u8; 8] = [0; 8];
-        let mut dst_buffer: [u8; 8 * 4] = [0; 8 * 4];
-        std::ptr::copy_nonoverlapping(
-            y_plane.get_unchecked(cx..).as_ptr(),
-            y_buffer.as_mut_ptr().cast(),
-            diff,
-        );
-
-        let y_values = vqsub_u8(vld1_u8(y_buffer.as_ptr().cast()), vget_low_u8(y_corr));
-
-        let y_high = xqdmulhq_n_s16::<R>(
-            vreinterpretq_s16_u16(vexpand8_to_10(y_values)),
-            transform.y_coef as i16,
-        );
-
-        let r_vl = vqmovun_s16(y_high);
-
-        neon_store_half_rgb8::<DESTINATION_CHANNELS>(
-            dst_buffer.as_mut_ptr().cast(),
-            r_vl,
-            r_vl,
-            r_vl,
-            vget_low_u8(v_alpha),
-        );
-
-        let dst_shift = cx * channels;
-
-        std::ptr::copy_nonoverlapping(
-            dst_buffer.as_ptr().cast(),
-            rgba_ptr.add(dst_shift),
-            diff * channels,
-        );
+    while x < y.len() {
+        // Repeat the final vector for partial blocks without reading padding.
+        x = x.min(y.len() - 16);
+        let mut v = vld1q_u8(y.as_ptr().add(x));
+        if LIMITED {
+            let (hi, lo) = scale(vqsubq_u8(v, bias));
+            v = vqmovun_high_s16(vqmovun_s16(round(lo)), round(hi));
+        }
+        let alpha = if ALPHA {
+            vld1q_u8(a.as_ptr().add(x))
+        } else {
+            max
+        };
+        let ptr = dst.as_mut_ptr().add(x * channels);
+        super::utils::neon_store_rgb8::<CN>(ptr, v, v, v, alpha);
+        x += 16;
     }
 }

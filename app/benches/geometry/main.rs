@@ -126,7 +126,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * dimensions.1 as usize];
         b.iter(|| unsafe {
             yuv_sys::rs_RotatePlane90(
-                rgba_src_bytes.as_ptr(),
+                plane_src_bytes.as_ptr(),
                 dimensions.0 as i32,
                 rgb_bytes.as_mut_ptr(),
                 dimensions.1 as i32,
@@ -156,7 +156,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * dimensions.1 as usize];
         b.iter(|| unsafe {
             yuv_sys::rs_RotatePlane180(
-                rgba_src_bytes.as_ptr(),
+                plane_src_bytes.as_ptr(),
                 dimensions.0 as i32,
                 rgb_bytes.as_mut_ptr(),
                 dimensions.0 as i32,

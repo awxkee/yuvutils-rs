@@ -186,34 +186,6 @@ pub(crate) unsafe fn _mm256_store_interleaved_epi8(
 }
 
 #[inline(always)]
-pub(crate) unsafe fn avx2_interleave_odd(x: __m256i) -> __m256i {
-    #[rustfmt::skip]
-    let shuffle = _mm256_setr_epi8(1, 1, 3, 3,
-                                   5, 5, 7, 7,
-                                   9, 9, 11, 11,
-                                   13, 13, 15, 15,
-                                   17, 17, 19, 19,
-                                   21, 21, 23, 23,
-                                   25, 25, 27, 27,
-                                   29, 29, 31, 31);
-    _mm256_shuffle_epi8(x, shuffle)
-}
-
-#[inline(always)]
-pub(crate) unsafe fn avx2_interleave_even(x: __m256i) -> __m256i {
-    #[rustfmt::skip]
-    let shuffle = _mm256_setr_epi8(0, 0, 2, 2,
-                                   4, 4, 6, 6,
-                                   8, 8, 10, 10,
-                                   12, 12, 14, 14,
-                                   16, 16, 18, 18,
-                                   20, 20, 22, 22,
-                                   24, 24, 26, 26,
-                                   28, 28, 30, 30);
-    _mm256_shuffle_epi8(x, shuffle)
-}
-
-#[inline(always)]
 pub(crate) unsafe fn avx2_interleave_rgb(
     r: __m256i,
     g: __m256i,

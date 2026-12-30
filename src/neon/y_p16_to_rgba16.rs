@@ -26,119 +26,74 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-
-use crate::internals::ProcessedOffset;
-use crate::neon::utils::{neon_store_rgb16, vldq_s16_endian};
 use crate::yuv_support::{CbCrInverseTransform, YuvChromaRange, YuvSourceChannels};
 use std::arch::aarch64::*;
 
 pub(crate) unsafe fn neon_y_p16_to_rgba16_row<
-    const DESTINATION_CHANNELS: u8,
-    const ENDIANNESS: u8,
-    const BYTES_POSITION: u8,
-    const PRECISION: i32,
-    const BIT_DEPTH: usize,
+    const CN: u8,
+    const DEPTH: usize,
+    const ALPHA: bool,
+    const LIMITED: bool,
 >(
-    y_ld_ptr: &[u16],
-    rgba: &mut [u16],
-    width: u32,
+    y: &[u16],
+    a: &[u16],
+    dst: &mut [u16],
     range: &YuvChromaRange,
-    transform: &CbCrInverseTransform<i32>,
-    start_cx: usize,
-) -> ProcessedOffset {
-    let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
-    let channels = destination_channels.get_channels_count();
-    let dst_ptr = rgba;
-
-    let y_corr = vdupq_n_u16(range.bias_y as u16);
-    let v_luma_coeff = vdupq_n_u16(transform.y_coef as u16);
-    let v_alpha = vdupq_n_u16(((1u32 << BIT_DEPTH) - 1) as u16);
-    let v_max_values = vdupq_n_u16(((1u32 << BIT_DEPTH) - 1) as u16);
-    let rnd_base = vdupq_n_u32(1 << (PRECISION - 1));
-
-    let mut cx = start_cx;
-
-    while cx + 8 <= width as usize {
-        let y_values = vqsubq_u16(
-            vreinterpretq_u16_s16(vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
-                y_ld_ptr.get_unchecked(cx..).as_ptr(),
-            )),
-            y_corr,
+    t: &CbCrInverseTransform<i32>,
+) {
+    if y.len() < 8 {
+        return crate::y_to_rgb::short_gray_row::<_, 8>(
+            neon_y_p16_to_rgba16_row::<CN, DEPTH, ALPHA, LIMITED>,
+            y,
+            a,
+            dst,
+            range,
+            t,
         );
-
-        let y_high = vmlal_high_u16(rnd_base, y_values, v_luma_coeff);
-        let y_low = vmlal_u16(rnd_base, vget_low_u16(y_values), vget_low_u16(v_luma_coeff));
-
-        let r_high = vqshrn_n_u32::<PRECISION>(y_high);
-        let r_low = vqshrn_n_u32::<PRECISION>(y_low);
-
-        let r_values = if BIT_DEPTH != 16 {
-            vminq_u16(vcombine_u16(r_low, r_high), v_max_values)
-        } else {
-            vcombine_u16(r_low, r_high)
-        };
-
-        neon_store_rgb16::<DESTINATION_CHANNELS>(
-            dst_ptr.get_unchecked_mut(cx * channels..).as_mut_ptr(),
-            r_values,
-            r_values,
-            r_values,
-            v_alpha,
-        );
-
-        cx += 8;
     }
-
-    if cx < width as usize {
-        let diff = width as usize - cx;
-        assert!(diff <= 8);
-
-        let mut y_buffer: [u16; 8] = [0; 8];
-        let mut dst_buffer: [u16; 8 * 4] = [0; 8 * 4];
-
-        std::ptr::copy_nonoverlapping(
-            y_ld_ptr.get_unchecked(cx..).as_ptr(),
-            y_buffer.as_mut_ptr().cast(),
-            diff,
-        );
-
-        let y_values = vqsubq_u16(
-            vreinterpretq_u16_s16(vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
-                y_buffer.as_ptr().cast(),
-            )),
-            y_corr,
-        );
-
-        let y_high = vmlal_high_u16(rnd_base, y_values, v_luma_coeff);
-        let y_low = vmlal_u16(rnd_base, vget_low_u16(y_values), vget_low_u16(v_luma_coeff));
-
-        let r_high = vqshrn_n_u32::<PRECISION>(y_high);
-        let r_low = vqshrn_n_u32::<PRECISION>(y_low);
-
-        let r_values = if BIT_DEPTH != 16 {
-            vminq_u16(vcombine_u16(r_low, r_high), v_max_values)
+    let channels = YuvSourceChannels::from(CN).get_channels_count();
+    let bias = vdupq_n_u16(range.bias_y as u16);
+    let max = vdupq_n_u16(((1u32 << DEPTH) - 1) as u16);
+    let mut block = |x: usize| {
+        let mut v = vld1q_u16(y.as_ptr().add(x));
+        if LIMITED {
+            let l = vqsubq_u16(v, bias);
+            // Separate the integer part of the Q13 scale. Negating the
+            // fractional multiplier preserves ties rounded down for YA.
+            let frac = ((t.y_coef - 8192) * 4) as i16;
+            let coeff = if ALPHA { -frac } else { frac };
+            let centered = if DEPTH == 16 {
+                veorq_u16(l, vdupq_n_u16(0x8000))
+            } else {
+                vminq_u16(l, max)
+            };
+            let mut adj = vqrdmulhq_n_s16(vreinterpretq_s16_u16(centered), coeff);
+            if DEPTH == 16 {
+                adj = vaddq_s16(adj, vdupq_n_s16(coeff));
+            }
+            let correction = if ALPHA { vnegq_s16(adj) } else { adj };
+            v = vminq_u16(vqaddq_u16(l, vreinterpretq_u16_s16(correction)), max);
+        }
+        let alpha = if ALPHA {
+            vld1q_u16(a.as_ptr().add(x))
         } else {
-            vcombine_u16(r_low, r_high)
+            max
         };
-
-        neon_store_rgb16::<DESTINATION_CHANNELS>(
-            dst_buffer.as_mut_ptr().cast(),
-            r_values,
-            r_values,
-            r_values,
-            v_alpha,
-        );
-
-        let dst_shift = cx * channels;
-
-        std::ptr::copy_nonoverlapping(
-            dst_buffer.as_ptr().cast(),
-            dst_ptr.get_unchecked_mut(dst_shift..).as_mut_ptr(),
-            diff * channels,
-        );
-
-        cx += diff;
+        let ptr = dst.as_mut_ptr().add(x * channels);
+        super::utils::neon_store_rgb16::<CN>(ptr, v, v, v, alpha);
+    };
+    let mut x = 0;
+    while x + 16 <= y.len() {
+        block(x);
+        block(x + 8);
+        x += 16;
     }
-
-    ProcessedOffset { cx, ux: 0 }
+    if x + 8 <= y.len() {
+        block(x);
+        x += 8;
+    }
+    if x < y.len() {
+        // Recompute the overlapping pixels to stay within the active row.
+        block(y.len() - 8);
+    }
 }

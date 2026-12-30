@@ -71,7 +71,7 @@ pub(crate) unsafe fn wasm_yuv_to_rgba_row<const DESTINATION_CHANNELS: u8, const 
 
     const V_SCALE: u32 = 2;
 
-    while cx + 16 < width {
+    while cx + 16 <= width {
         let y_values = u8x16_sub_sat(v128_load(y_ptr.add(cx) as *const v128), y_corr);
 
         let u_high_u16;
@@ -163,5 +163,26 @@ pub(crate) unsafe fn wasm_yuv_to_rgba_row<const DESTINATION_CHANNELS: u8, const 
         }
     }
 
+    if cx < width {
+        let diff = width - cx;
+        let count = if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
+            diff
+        } else {
+            diff.div_ceil(2)
+        };
+        crate::yuv_to_rgba::planar_tail::<16, 1>(
+            [&y_plane[cx..width]],
+            &u_plane[uv_x..uv_x + count],
+            &v_plane[uv_x..uv_x + count],
+            [&mut rgba[cx * channels..width * channels]],
+            |[y], u, v, [d]| {
+                wasm_yuv_to_rgba_row::<DESTINATION_CHANNELS, SAMPLING>(
+                    range, transform, y, u, v, d, 0, 0, 16,
+                )
+            },
+        );
+        cx = width;
+        uv_x += count;
+    }
     ProcessedOffset { cx, ux: uv_x }
 }

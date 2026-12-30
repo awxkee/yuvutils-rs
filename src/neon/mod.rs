@@ -70,7 +70,6 @@ mod shuffle;
 mod utils;
 mod y_p16_to_rgba16;
 mod y_to_rgb;
-mod y_to_rgb_alpha;
 mod yuv_nv_p10_to_ar30;
 mod yuv_nv_p10_to_rgba;
 #[cfg(feature = "professional_mode")]
@@ -167,13 +166,8 @@ pub(crate) use rgbx_to_yuv_fast420::neon_rgbx_to_yuv_fast420;
 pub(crate) use shuffle::ShuffleConverterNeon;
 pub(crate) use y_p16_to_rgba16::neon_y_p16_to_rgba16_row;
 pub(crate) use y_to_rgb::neon_y_to_rgb_row;
-#[cfg(feature = "rdm")]
-pub(crate) use y_to_rgb::neon_y_to_rgb_row_rdm;
-pub(crate) use y_to_rgb_alpha::neon_y_to_rgb_alpha_row;
-#[cfg(feature = "rdm")]
-pub(crate) use y_to_rgb_alpha::neon_y_to_rgb_row_alpha_rdm;
 pub(crate) use yuv_nv_p10_to_ar30::neon_yuv_nv12_p10_to_ar30_row;
-pub(crate) use yuv_nv_p10_to_rgba::neon_yuv_nv12_p10_to_rgba_row;
+pub(crate) use yuv_nv_p10_to_rgba::{neon_p_to_rgb8_420, neon_yuv_nv12_p10_to_rgba_row};
 #[cfg(feature = "professional_mode")]
 pub(crate) use yuv_nv_p10_to_rgba_prof::neon_yuv_nv12_p10_to_rgba_row_prof;
 pub(crate) use yuv_nv_p16_to_rgb::neon_yuv_nv_p16_to_rgba_row;
@@ -205,7 +199,7 @@ pub(crate) use yuv_p16_to_rgba16_alpha::neon_yuv_p16_to_rgba16_alpha_row_rdm;
 pub(crate) use yuv_p16_to_rgba16_bilinear::{
     neon_planar16_bilinear_1_row_rgba16, neon_planar16_bilinear_2_rows_rgba,
 };
-pub(crate) use yuv_p16_to_rgba8::neon_yuv_p16_to_rgba_row;
+pub(crate) use yuv_p16_to_rgba8::{neon_yuv_p16_to_rgba8_420, neon_yuv_p16_to_rgba_row};
 pub(crate) use yuv_p16_to_rgba_alpha::neon_yuv_p16_to_rgba_alpha_row;
 #[cfg(feature = "nightly_f16")]
 pub(crate) use yuv_p16_to_rgba_f16::neon_yuv_p16_to_rgba_f16_row;

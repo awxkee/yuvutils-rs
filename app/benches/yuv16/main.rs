@@ -26,15 +26,14 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-#![feature(f16)]
 use criterion::{criterion_group, criterion_main, Criterion};
 use image::{GenericImageView, ImageReader};
+use std::hint::black_box;
 use yuv::{
-    i010_to_rgb10, i010_to_rgba, i010_to_rgba10, i010_to_rgba10_bilinear, i010_to_rgba_f16,
-    i210_to_rgba, i210_to_rgba10, i210_to_rgba10_bilinear, i410_to_rgba10, p010_to_rgba10,
-    rgb10_to_i010, rgb10_to_i210, rgb10_to_i410, rgb10_to_p010, rgba10_to_i010, rgba10_to_i210,
-    rgba10_to_i410, rgba12_to_i212, rgba12_to_i412, rgba16_to_i016, rgba16_to_i216, rgba16_to_i416,
-    YuvBiPlanarImageMut, YuvChromaSubsampling, YuvPlanarImageMut, YuvRange, YuvStandardMatrix,
+    rgb10_to_i010, rgb10_to_i210, rgb10_to_i410, rgba10_to_i010, rgba10_to_i210, rgba10_to_i410,
+    rgba12_to_i212, rgba12_to_i412, rgba16_to_i016, rgba16_to_i216, rgba16_to_i416,
+    YuvBiPlanarImageMut, YuvChromaSubsampling, YuvConversionMode, YuvPlanarImageMut, YuvRange,
+    YuvStandardMatrix,
 };
 use yuv_sys::{rs_I010ToABGR, rs_I210ToABGR};
 
@@ -52,9 +51,6 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     let mut planar_image =
         YuvPlanarImageMut::<u16>::alloc(dimensions.0, dimensions.1, YuvChromaSubsampling::Yuv420);
 
-    let mut bi_planar_image =
-        YuvBiPlanarImageMut::<u16>::alloc(dimensions.0, dimensions.1, YuvChromaSubsampling::Yuv420);
-
     rgb10_to_i010(
         &mut planar_image,
         &src_bytes,
@@ -63,17 +59,6 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         YuvStandardMatrix::Bt601,
     )
     .unwrap();
-
-    rgb10_to_p010(
-        &mut bi_planar_image,
-        &src_bytes,
-        stride as u32,
-        YuvRange::Limited,
-        YuvStandardMatrix::Bt601,
-    )
-    .unwrap();
-
-    let fixed_bi_planar = bi_planar_image.to_fixed();
 
     let fixed_planar = planar_image.to_fixed();
 
@@ -259,90 +244,103 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("yuvutils YUV10 NV12 -> RGB10", |b| {
-        let mut rgb_bytes = vec![0u16; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            p010_to_rgba10(
-                &fixed_bi_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
+    macro_rules! decode {
+        ($name:expr, $image:ident, $convert:ident, $channels:literal $(, $mode:expr)?) => {{
+            let stride = dimensions.0 * $channels;
+            let mut dst = vec![Default::default(); stride as usize * dimensions.1 as usize];
+            c.bench_function(concat!("yuvutils ", $name), |b| {
+                b.iter(|| {
+                    yuv::$convert(
+                        black_box(&$image),
+                        black_box(&mut dst),
+                        stride,
+                        YuvRange::Limited,
+                        YuvStandardMatrix::Bt601,
+                        $($mode,)?
+                    )
+                    .unwrap();
+                })
+            });
+        }};
+    }
 
-    c.bench_function("yuvutils YUV10 4:2:0 -> RGB10", |b| {
-        let mut rgb_bytes = vec![0u16; dimensions.0 as usize * 3 * dimensions.1 as usize];
-        b.iter(|| {
-            i010_to_rgb10(
-                &fixed_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 3u32,
+    macro_rules! biplanar {
+        ($name:literal, $sampling:ident, $samples:ident, $encode:ident, $rgb:ident, $rgba:ident $(, $rgb10:ident, $rgba10:ident)?) => {{
+            let mut image = YuvBiPlanarImageMut::<u16>::alloc(
+                dimensions.0,
+                dimensions.1,
+                YuvChromaSubsampling::$sampling,
+            );
+            yuv::$encode(
+                &mut image,
+                &$samples,
+                stride as u32,
                 YuvRange::Limited,
                 YuvStandardMatrix::Bt601,
             )
             .unwrap();
-        })
-    });
+            let src = image.to_fixed();
+            decode!(
+                concat!($name, " -> RGB8"),
+                src,
+                $rgb,
+                3,
+                YuvConversionMode::Balanced
+            );
+            decode!(
+                concat!($name, " -> RGBA8"),
+                src,
+                $rgba,
+                4,
+                YuvConversionMode::Balanced
+            );
+            $(decode!(concat!($name, " -> RGB10"), src, $rgb10, 3);
+            decode!(concat!($name, " -> RGBA10"), src, $rgba10, 4);)?
+        }};
+    }
 
-    c.bench_function("yuvutils YUV10 4:2:0 -> RGBA10", |b| {
-        let mut rgb_bytes = vec![0u16; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i010_to_rgba10(
-                &fixed_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
+    biplanar!(
+        "P010",
+        Yuv420,
+        src_bytes,
+        rgb10_to_p010,
+        p010_to_rgb,
+        p010_to_rgba,
+        p010_to_rgb10,
+        p010_to_rgba10
+    );
+    biplanar!(
+        "P210",
+        Yuv422,
+        src_bytes,
+        rgb10_to_p210,
+        p210_to_rgb,
+        p210_to_rgba,
+        p210_to_rgb10,
+        p210_to_rgba10
+    );
+    biplanar!(
+        "P410",
+        Yuv444,
+        src_bytes,
+        rgb10_to_p410,
+        p410_to_rgb,
+        p410_to_rgba,
+        p410_to_rgb10,
+        p410_to_rgba10
+    );
 
-    c.bench_function("yuvutils YUV10 4:2:0 Bilinear -> RGBA10", |b| {
-        let mut rgb_bytes = vec![0u16; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i010_to_rgba10_bilinear(
-                &fixed_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
-
-    c.bench_function("yuvutils YUV10 4:2:0 -> RGBAF16", |b| {
-        use core::f16;
-        let mut rgb_bytes: Vec<f16> = vec![0.; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i010_to_rgba_f16(
-                &fixed_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
-
-    c.bench_function("yuvutils YUV10 4:2:0 -> RGBA8", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i010_to_rgba(
-                &fixed_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
+    decode!("YUV10 4:2:0 -> RGB10", fixed_planar, i010_to_rgb10, 3);
+    decode!("YUV10 4:2:0 -> RGBA10", fixed_planar, i010_to_rgba10, 4);
+    decode!("YUV10 4:2:0 -> RGB8", fixed_planar, i010_to_rgb, 3);
+    decode!("YUV10 4:2:0 -> RGBA8", fixed_planar, i010_to_rgba, 4);
+    decode!(
+        "YUV10 4:2:0 Bilinear -> RGBA10",
+        fixed_planar,
+        i010_to_rgba10_bilinear,
+        4
+    );
+    decode!("YUV10 4:2:0 -> RGBAF16", fixed_planar, i010_to_rgba_f16, 4);
 
     c.bench_function("libyuv YUV10 4:2:0 -> RGBA8", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
@@ -376,47 +374,16 @@ pub fn criterion_benchmark(c: &mut Criterion) {
 
     let fixed_planar422 = planar_image422.to_fixed();
 
-    c.bench_function("yuvutils YUV10 4:2:2 -> RGBA10", |b| {
-        let mut rgb_bytes = vec![0u16; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i210_to_rgba10(
-                &fixed_planar422,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
-
-    c.bench_function("yuvutils YUV10 4:2:2 Bilinear -> RGBA10", |b| {
-        let mut rgb_bytes = vec![0u16; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i210_to_rgba10_bilinear(
-                &fixed_planar422,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
-
-    c.bench_function("yuvutils YUV10 4:2:2 -> RGBA8", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i210_to_rgba(
-                &fixed_planar422,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
+    decode!("YUV10 4:2:2 -> RGB10", fixed_planar422, i210_to_rgb10, 3);
+    decode!("YUV10 4:2:2 -> RGBA10", fixed_planar422, i210_to_rgba10, 4);
+    decode!("YUV10 4:2:2 -> RGB8", fixed_planar422, i210_to_rgb, 3);
+    decode!("YUV10 4:2:2 -> RGBA8", fixed_planar422, i210_to_rgba, 4);
+    decode!(
+        "YUV10 4:2:2 Bilinear -> RGBA10",
+        fixed_planar422,
+        i210_to_rgba10_bilinear,
+        4
+    );
 
     c.bench_function("libyuv YUV10 4:2:2 -> RGBA8", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
@@ -450,19 +417,137 @@ pub fn criterion_benchmark(c: &mut Criterion) {
 
     let fixed_planar444 = planar_image444.to_fixed();
 
-    c.bench_function("yuvutils YUV10 4:4:4 -> RGBA10", |b| {
-        let mut rgb_bytes = vec![0u16; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            i410_to_rgba10(
-                &fixed_planar444,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
+    decode!("YUV10 4:4:4 -> RGB10", fixed_planar444, i410_to_rgb10, 3);
+    decode!("YUV10 4:4:4 -> RGBA10", fixed_planar444, i410_to_rgba10, 4);
+    decode!("YUV10 4:4:4 -> RGB8", fixed_planar444, i410_to_rgb, 3);
+    decode!("YUV10 4:4:4 -> RGBA8", fixed_planar444, i410_to_rgba, 4);
+    let samples12 = img_16.iter().map(|x| x >> 4).collect::<Vec<_>>();
+    macro_rules! planar12 {
+        ($name:literal, $sampling:ident, $encode:ident, $rgb:ident, $rgba:ident) => {{
+            let mut image = YuvPlanarImageMut::<u16>::alloc(
+                dimensions.0,
+                dimensions.1,
+                YuvChromaSubsampling::$sampling,
+            );
+            yuv::$encode(
+                &mut image,
+                &samples12,
+                stride as u32,
                 YuvRange::Limited,
                 YuvStandardMatrix::Bt601,
             )
             .unwrap();
-        })
-    });
+            let src = image.to_fixed();
+            decode!(concat!($name, " -> RGB8"), src, $rgb, 3);
+            decode!(concat!($name, " -> RGBA8"), src, $rgba, 4);
+        }};
+    }
+    planar12!(
+        "YUV12 4:2:0",
+        Yuv420,
+        rgb12_to_i012,
+        i012_to_rgb,
+        i012_to_rgba
+    );
+    biplanar!(
+        "P012",
+        Yuv420,
+        samples12,
+        rgb12_to_p012,
+        p012_to_rgb,
+        p012_to_rgba
+    );
+    planar12!(
+        "YUV12 4:2:2",
+        Yuv422,
+        rgb12_to_i212,
+        i212_to_rgb,
+        i212_to_rgba
+    );
+    biplanar!(
+        "P212",
+        Yuv422,
+        samples12,
+        rgb12_to_p212,
+        p212_to_rgb,
+        p212_to_rgba
+    );
+    planar12!(
+        "YUV12 4:4:4",
+        Yuv444,
+        rgb12_to_i412,
+        i412_to_rgb,
+        i412_to_rgba
+    );
+    biplanar!(
+        "P412",
+        Yuv444,
+        samples12,
+        rgb12_to_p412,
+        p412_to_rgb,
+        p412_to_rgba
+    );
+    // Map luma to studio range and leave the independent alpha at full range.
+    let luma = img.to_luma16();
+    macro_rules! gray {
+        ($depth:literal, $rgb:ident, $rgba:ident, $drop:ident, $keep:ident) => {{
+            let scale = 1u32 << ($depth - 8);
+            let y: Vec<u16> = luma
+                .iter()
+                .map(|&v| (16 * scale + (v as u32 * 219 * scale + 32767) / 65535) as u16)
+                .collect();
+            let alpha: Vec<_> = img_16
+                .chunks_exact(3)
+                .map(|px| px[1] >> (16 - $depth))
+                .collect();
+            let gray = yuv::YuvGrayImage {
+                y_plane: &y,
+                y_stride: dimensions.0,
+                width: dimensions.0,
+                height: dimensions.1,
+            };
+            let ya = yuv::YuvGrayAlphaImage {
+                y_plane: &y,
+                y_stride: dimensions.0,
+                a_plane: &alpha,
+                a_stride: dimensions.0,
+                width: dimensions.0,
+                height: dimensions.1,
+            };
+            decode!(concat!("Y0", $depth, " -> RGB", $depth), gray, $rgb, 3);
+            decode!(concat!("Y0", $depth, " -> RGBA", $depth), gray, $rgba, 4);
+            decode!(concat!("Y0", $depth, "A -> RGB", $depth), ya, $drop, 3);
+            decode!(concat!("Y0", $depth, "A -> RGBA", $depth), ya, $keep, 4);
+        }};
+    }
+    gray!(
+        10,
+        y010_to_rgb10,
+        y010_to_rgba10,
+        y010_alpha_to_rgb10,
+        y010_alpha_to_rgba10
+    );
+    gray!(
+        12,
+        y012_to_rgb12,
+        y012_to_rgba12,
+        y012_alpha_to_rgb12,
+        y012_alpha_to_rgba12
+    );
+    gray!(
+        14,
+        y014_to_rgb14,
+        y014_to_rgba14,
+        y014_alpha_to_rgb14,
+        y014_alpha_to_rgba14
+    );
+    gray!(
+        16,
+        y016_to_rgb16,
+        y016_to_rgba16,
+        y016_alpha_to_rgb16,
+        y016_alpha_to_rgba16
+    );
 }
 
 criterion_group!(benches, criterion_benchmark);

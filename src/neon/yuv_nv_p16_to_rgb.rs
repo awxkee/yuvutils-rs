@@ -29,7 +29,6 @@
 
 use std::arch::aarch64::*;
 
-use crate::internals::ProcessedOffset;
 use crate::neon::utils::*;
 use crate::neon::yuv_nv_p10_to_rgba::deinterleave_10_bit_uv;
 use crate::yuv_support::{
@@ -49,12 +48,9 @@ pub(crate) unsafe fn neon_yuv_nv_p16_to_rgba_row<
     y_ld_ptr: &[u16],
     uv_ld_ptr: &[u16],
     bgra: &mut [u16],
-    width: u32,
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
-    start_cx: usize,
-    start_ux: usize,
-) -> ProcessedOffset {
+) {
     let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
     let channels = destination_channels.get_channels_count();
     let chroma_subsampling: YuvChromaSubsampling = SAMPLING.into();
@@ -82,10 +78,10 @@ pub(crate) unsafe fn neon_yuv_nv_p16_to_rgba_row<
 
     let v_weights = vld1q_s16(weights_arr.as_ptr());
 
-    let mut cx = start_cx;
-    let mut ux = start_ux;
+    let mut cx = 0;
+    let mut ux = 0;
 
-    while cx + 8 <= width as usize {
+    while cx + 8 <= y_ld_ptr.len() {
         let dst_ptr = bgra.get_unchecked_mut(cx * channels..).as_mut_ptr();
 
         let mut y_vl = vld1q_u16(y_ld_ptr.get_unchecked(cx..).as_ptr());
@@ -146,7 +142,24 @@ pub(crate) unsafe fn neon_yuv_nv_p16_to_rgba_row<
         }
     }
 
-    ProcessedOffset { cx, ux }
+    if cx < y_ld_ptr.len() {
+        crate::yuv_nv_p16_to_rgb16::p_tail::<8, _>(
+            neon_yuv_nv_p16_to_rgba_row::<
+                DESTINATION_CHANNELS,
+                NV_ORDER,
+                SAMPLING,
+                ENDIANNESS,
+                BYTES_POSITION,
+                BIT_DEPTH,
+                PRECISION,
+            >,
+            &y_ld_ptr[cx..],
+            &uv_ld_ptr[ux..],
+            &mut bgra[cx * channels..],
+            range,
+            transform,
+        );
+    }
 }
 
 #[cfg(feature = "rdm")]
@@ -163,12 +176,9 @@ pub(crate) unsafe fn neon_yuv_nv_p16_to_rgba_row_rdm<
     y_ld_ptr: &[u16],
     uv_ld_ptr: &[u16],
     bgra: &mut [u16],
-    width: u32,
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
-    start_cx: usize,
-    start_ux: usize,
-) -> ProcessedOffset {
+) {
     let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
     let channels = destination_channels.get_channels_count();
     let chroma_subsampling: YuvChromaSubsampling = SAMPLING.into();
@@ -198,12 +208,12 @@ pub(crate) unsafe fn neon_yuv_nv_p16_to_rgba_row_rdm<
 
     let zeros = vdupq_n_s16(0);
 
-    let mut cx = start_cx;
-    let mut ux = start_ux;
+    let mut cx = 0;
+    let mut ux = 0;
 
     const V_SCALE: i32 = 2;
 
-    while cx + 8 < width as usize {
+    while cx + 8 <= y_ld_ptr.len() {
         let dst_ptr = bgra.get_unchecked_mut(cx * channels..).as_mut_ptr();
 
         let mut y_vl = vld1q_u16(y_ld_ptr.get_unchecked(cx..).as_ptr());
@@ -265,5 +275,22 @@ pub(crate) unsafe fn neon_yuv_nv_p16_to_rgba_row_rdm<
         }
     }
 
-    ProcessedOffset { cx, ux }
+    if cx < y_ld_ptr.len() {
+        crate::yuv_nv_p16_to_rgb16::p_tail::<8, _>(
+            neon_yuv_nv_p16_to_rgba_row_rdm::<
+                DESTINATION_CHANNELS,
+                NV_ORDER,
+                SAMPLING,
+                ENDIANNESS,
+                BYTES_POSITION,
+                BIT_DEPTH,
+                PRECISION,
+            >,
+            &y_ld_ptr[cx..],
+            &uv_ld_ptr[ux..],
+            &mut bgra[cx * channels..],
+            range,
+            transform,
+        );
+    }
 }

@@ -35,6 +35,24 @@ pub(crate) struct ProcessedOffset {
     pub(crate) ux: usize,
 }
 
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        any(feature = "avx", feature = "sse", feature = "nightly_avx512")
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+/// Copy just the active input samples into a final, full-width SIMD block.
+#[inline]
+pub(crate) fn padded_block<const N: usize, T: Copy + Default>(src: &[T]) -> [T; N] {
+    let mut block = [T::default(); N];
+    block[..src.len()].copy_from_slice(src);
+    block
+}
+
+// Inverse handlers return true for a complete row, false if no SIMD
+// implementation was selected. A partial result never escapes to scalar.
 pub(crate) trait WideRowInversionHandler<V, K> {
     fn handle_row(
         &self,
@@ -45,7 +63,7 @@ pub(crate) trait WideRowInversionHandler<V, K> {
         width: u32,
         chroma: YuvChromaRange,
         transform: &CbCrInverseTransform<K>,
-    ) -> ProcessedOffset;
+    ) -> bool;
 }
 
 pub(crate) trait WideRowAlphaInversionHandler<V, T, K> {
@@ -104,7 +122,7 @@ pub(crate) trait WideRow420InversionHandler<V, K> {
         width: u32,
         chroma: YuvChromaRange,
         transform: &CbCrInverseTransform<K>,
-    ) -> ProcessedOffset;
+    ) -> bool;
 }
 
 pub(crate) trait RowBiPlanarInversionHandler<V, K> {
@@ -116,7 +134,7 @@ pub(crate) trait RowBiPlanarInversionHandler<V, K> {
         width: u32,
         chroma: YuvChromaRange,
         transform: &CbCrInverseTransform<K>,
-    ) -> ProcessedOffset;
+    ) -> bool;
 }
 
 pub(crate) trait RowDBiPlanarInversionHandler<V, T, K> {
@@ -142,7 +160,7 @@ pub(crate) trait RowBiPlanarInversion420Handler<V, K> {
         width: u32,
         chroma: YuvChromaRange,
         transform: &CbCrInverseTransform<K>,
-    ) -> ProcessedOffset;
+    ) -> bool;
 }
 
 pub(crate) trait WideRowForwardHandler<V, K> {

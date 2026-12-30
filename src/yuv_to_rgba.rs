@@ -67,6 +67,40 @@ type RowHandle420 = Option<
     ) -> ProcessedOffset,
 >;
 
+// Legacy planar kernels operate on full vectors. Pad one block using the
+// actual chroma extent, then store only the active output of each row.
+#[cfg(any(
+    all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        any(feature = "sse", feature = "nightly_avx512")
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(never)]
+pub(crate) fn planar_tail<const N: usize, const ROWS: usize>(
+    y: [&[u8]; ROWS],
+    u: &[u8],
+    v: &[u8],
+    dst: [&mut [u8]; ROWS],
+    convert: impl FnOnce([&[u8]; ROWS], &[u8], &[u8], [&mut [u8]; ROWS]) -> ProcessedOffset,
+) {
+    use crate::internals::padded_block;
+    let luma = y.map(padded_block::<N, _>);
+    let u = padded_block::<N, _>(u);
+    let v = padded_block::<N, _>(v);
+    let mut out = [[[0u8; 4]; N]; ROWS];
+    let end = convert(
+        luma.each_ref().map(|row| &row[..]),
+        &u,
+        &v,
+        out.each_mut().map(|row| row.as_flattened_mut()),
+    );
+    debug_assert_eq!(end.cx, N);
+    for (dst, row) in dst.into_iter().zip(&out) {
+        dst.copy_from_slice(&row.as_flattened()[..dst.len()]);
+    }
+}
+
 struct RowHandler<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32> {
     handler: RowHandle,
 }
@@ -86,10 +120,10 @@ macro_rules! impl_row_inversion_handler {
                 width: u32,
                 chroma: YuvChromaRange,
                 transform: &CbCrInverseTransform<i32>,
-            ) -> ProcessedOffset {
+            ) -> bool {
                 if let Some(handler) = self.handler {
-                    unsafe {
-                        return handler(
+                    let end = unsafe {
+                        handler(
                             &chroma,
                             transform,
                             y_plane,
@@ -99,10 +133,12 @@ macro_rules! impl_row_inversion_handler {
                             0,
                             0,
                             width as usize,
-                        );
-                    }
+                        )
+                    };
+                    debug_assert_eq!(end.cx, width as usize);
+                    return true;
                 }
-                ProcessedOffset { cx: 0, ux: 0 }
+                false
             }
         }
     };
@@ -110,10 +146,10 @@ macro_rules! impl_row_inversion_handler {
 
 impl_row_inversion_handler!(RowHandler);
 
-impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32> Default
-    for RowHandler<DESTINATION_CHANNELS, SAMPLING, PRECISION>
+impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32>
+    RowHandler<DESTINATION_CHANNELS, SAMPLING, PRECISION>
 {
-    fn default() -> Self {
+    fn new<const FULL: bool>() -> Self {
         if PRECISION != 13 {
             return RowHandler { handler: None };
         }
@@ -127,13 +163,15 @@ impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32> D
                     use crate::neon::neon_yuv_to_rgba_row_rdm;
 
                     return RowHandler {
-                        handler: Some(neon_yuv_to_rgba_row_rdm::<DESTINATION_CHANNELS, SAMPLING>),
+                        handler: Some(
+                            neon_yuv_to_rgba_row_rdm::<DESTINATION_CHANNELS, SAMPLING, FULL>,
+                        ),
                     };
                 }
             }
             use crate::neon::neon_yuv_to_rgba_row;
             RowHandler {
-                handler: Some(neon_yuv_to_rgba_row::<DESTINATION_CHANNELS, SAMPLING>),
+                handler: Some(neon_yuv_to_rgba_row::<DESTINATION_CHANNELS, SAMPLING, FULL>),
             }
         }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -176,23 +214,9 @@ impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32> D
             {
                 let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
                 if use_avx2 {
-                    let sampling: YuvChromaSubsampling = SAMPLING.into();
-                    return if sampling == YuvChromaSubsampling::Yuv420
-                        || sampling == YuvChromaSubsampling::Yuv422
-                    {
-                        assert!(
-                            sampling == YuvChromaSubsampling::Yuv420
-                                || sampling == YuvChromaSubsampling::Yuv422
-                        );
-                        use crate::avx2::avx2_yuv_to_rgba_row422;
-                        RowHandler {
-                            handler: Some(avx2_yuv_to_rgba_row422::<DESTINATION_CHANNELS>),
-                        }
-                    } else {
-                        use crate::avx2::avx2_yuv_to_rgba_row;
-                        RowHandler {
-                            handler: Some(avx2_yuv_to_rgba_row::<DESTINATION_CHANNELS, SAMPLING>),
-                        }
+                    use crate::avx2::avx2_yuv_to_rgba_row;
+                    return RowHandler {
+                        handler: Some(avx2_yuv_to_rgba_row::<DESTINATION_CHANNELS, SAMPLING, FULL>),
                     };
                 }
             }
@@ -243,10 +267,10 @@ struct RowHandler420<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const P
     handler: RowHandle420,
 }
 
-impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32> Default
-    for RowHandler420<DESTINATION_CHANNELS, SAMPLING, PRECISION>
+impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32>
+    RowHandler420<DESTINATION_CHANNELS, SAMPLING, PRECISION>
 {
-    fn default() -> Self {
+    fn new<const FULL: bool>() -> Self {
         if PRECISION != 13 {
             return RowHandler420 { handler: None };
         }
@@ -264,13 +288,13 @@ impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32> D
                 if is_rdm_available {
                     use crate::neon::neon_yuv_to_rgba_row_rdm420;
                     return RowHandler420 {
-                        handler: Some(neon_yuv_to_rgba_row_rdm420::<DESTINATION_CHANNELS>),
+                        handler: Some(neon_yuv_to_rgba_row_rdm420::<DESTINATION_CHANNELS, FULL>),
                     };
                 }
             }
             use crate::neon::neon_yuv_to_rgba_row420;
             RowHandler420 {
-                handler: Some(neon_yuv_to_rgba_row420::<DESTINATION_CHANNELS>),
+                handler: Some(neon_yuv_to_rgba_row420::<DESTINATION_CHANNELS, FULL>),
             }
         }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -296,7 +320,7 @@ impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32> D
                 if use_avx2 {
                     use crate::avx2::avx2_yuv_to_rgba_row420;
                     return RowHandler420 {
-                        handler: Some(avx2_yuv_to_rgba_row420::<DESTINATION_CHANNELS>),
+                        handler: Some(avx2_yuv_to_rgba_row420::<DESTINATION_CHANNELS, FULL>),
                     };
                 }
             }
@@ -345,10 +369,10 @@ macro_rules! impl_row_420_inversion_handler {
                 width: u32,
                 chroma: YuvChromaRange,
                 transform: &CbCrInverseTransform<i32>,
-            ) -> ProcessedOffset {
+            ) -> bool {
                 if let Some(handler) = self.handler {
-                    unsafe {
-                        return handler(
+                    let end = unsafe {
+                        handler(
                             &chroma,
                             transform,
                             y0_plane,
@@ -360,10 +384,12 @@ macro_rules! impl_row_420_inversion_handler {
                             0,
                             0,
                             width as usize,
-                        );
-                    }
+                        )
+                    };
+                    debug_assert_eq!(end.cx, width as usize);
+                    return true;
                 }
-                ProcessedOffset { cx: 0, ux: 0 }
+                false
             }
         }
     };
@@ -377,7 +403,7 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
     rgba_stride: u32,
     range: YuvRange,
     matrix: YuvStandardMatrix,
-    row_handler: impl WideRowInversionHandler<u8, i32> + Send + Sync,
+    row_handler: RowHandler<DESTINATION_CHANNELS, SAMPLING, PRECISION>,
     row_handler420: impl WideRow420InversionHandler<u8, i32> + Send + Sync,
 ) -> Result<(), YuvError> {
     let chroma_subsampling: YuvChromaSubsampling = SAMPLING.into();
@@ -407,25 +433,20 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
 
     let process_halved_chroma_row =
         |y_plane: &[u8], u_plane: &[u8], v_plane: &[u8], rgba: &mut [u8]| {
-            let cx = row_handler
-                .handle_row(
-                    y_plane,
-                    u_plane,
-                    v_plane,
-                    rgba,
-                    image.width,
-                    chroma_range,
-                    &inverse_transform,
-                )
-                .cx;
-
-            if cx != image.width as usize {
+            if !row_handler.handle_row(
+                y_plane,
+                u_plane,
+                v_plane,
+                rgba,
+                image.width,
+                chroma_range,
+                &inverse_transform,
+            ) {
                 for (((rgba, y_src), &u_src), &v_src) in rgba
                     .chunks_exact_mut(channels * 2)
                     .zip(y_plane.chunks_exact(2))
                     .zip(u_plane.iter())
                     .zip(v_plane.iter())
-                    .skip(cx / 2)
                 {
                     let y_value0 = (y_src[0] as i32 - bias_y) * y_coef;
                     let cb_value = u_src as i32 - bias_uv;
@@ -492,21 +513,17 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                                       v_plane: &[u8],
                                       rgba0: &mut [u8],
                                       rgba1: &mut [u8]| {
-        let cx = row_handler420
-            .handle_row(
-                y_plane0,
-                y_plane1,
-                u_plane,
-                v_plane,
-                rgba0,
-                rgba1,
-                image.width,
-                chroma_range,
-                &inverse_transform,
-            )
-            .cx;
-
-        if cx != image.width as usize {
+        if !row_handler420.handle_row(
+            y_plane0,
+            y_plane1,
+            u_plane,
+            v_plane,
+            rgba0,
+            rgba1,
+            image.width,
+            chroma_range,
+            &inverse_transform,
+        ) {
             for (((((rgba0, rgba1), y_src0), y_src1), &u_src), &v_src) in rgba0
                 .chunks_exact_mut(channels * 2)
                 .zip(rgba1.chunks_exact_mut(channels * 2))
@@ -514,7 +531,6 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .zip(y_plane1.chunks_exact(2))
                 .zip(u_plane.iter())
                 .zip(v_plane.iter())
-                .skip(cx / 2)
             {
                 let y_value0 = (y_src0[0] as i32 - bias_y) * y_coef;
                 let cb_value = u_src as i32 - bias_uv;
@@ -621,6 +637,28 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
     let (y_plane, u_plane, v_plane) = image.projected_planes(chroma_subsampling);
     let rgba = projected_rgba_plane_mut(rgba, image.width, image.height, rgba_stride, dst_chans);
 
+    // A single SIMD pass avoids per-row setup and tail copies on tightly
+    // packed images. Odd-width 4:2:2 restarts its chroma pairs at each row.
+    if !cfg!(feature = "rayon")
+        && row_handler.handler.is_some()
+        && image.has_contiguous_rows(chroma_subsampling)
+        && rgba_stride as usize == image.width as usize * channels
+    {
+        if let Ok(width) = u32::try_from(y_plane.len()) {
+            if row_handler.handle_row(
+                y_plane,
+                u_plane,
+                v_plane,
+                rgba,
+                width,
+                chroma_range,
+                &inverse_transform,
+            ) {
+                return Ok(());
+            }
+        }
+    }
+
     if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
         let iter;
         #[cfg(feature = "rayon")]
@@ -643,25 +681,20 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
             let y_plane = &y_plane[..image.width as usize];
             let u_plane = &u_plane[..image.width as usize];
             let v_plane = &v_plane[..image.width as usize];
-            let cx = row_handler
-                .handle_row(
-                    y_plane,
-                    u_plane,
-                    v_plane,
-                    rgba,
-                    image.width,
-                    chroma_range,
-                    &inverse_transform,
-                )
-                .cx;
-
-            if cx != image.width as usize {
+            if !row_handler.handle_row(
+                y_plane,
+                u_plane,
+                v_plane,
+                rgba,
+                image.width,
+                chroma_range,
+                &inverse_transform,
+            ) {
                 for (((rgba, &y_src), &u_src), &v_src) in rgba
                     .chunks_exact_mut(channels)
                     .zip(y_plane.iter())
                     .zip(u_plane.iter())
                     .zip(v_plane.iter())
-                    .skip(cx)
                 {
                     let y_value = (y_src as i32 - bias_y) * y_coef;
                     let cb_value = u_src as i32 - bias_uv;
@@ -766,14 +799,26 @@ fn yuv_to_rgbx<const DESTINATION_CHANNELS: u8, const SAMPLING: u8>(
     range: YuvRange,
     matrix: YuvStandardMatrix,
 ) -> Result<(), YuvError> {
+    // With full range the luma bias is zero and its Q13 coefficient is
+    // exactly one. Select the specialized row kernels once per image.
+    let (row, row420) = match range {
+        YuvRange::Full => (
+            RowHandler::<DESTINATION_CHANNELS, SAMPLING, 13>::new::<true>(),
+            RowHandler420::<DESTINATION_CHANNELS, SAMPLING, 13>::new::<true>(),
+        ),
+        YuvRange::Limited => (
+            RowHandler::<DESTINATION_CHANNELS, SAMPLING, 13>::new::<false>(),
+            RowHandler420::<DESTINATION_CHANNELS, SAMPLING, 13>::new::<false>(),
+        ),
+    };
     yuv_to_rgbx_impl::<DESTINATION_CHANNELS, SAMPLING, 13>(
         image,
         rgba,
         rgba_stride,
         range,
         matrix,
-        RowHandler::<DESTINATION_CHANNELS, SAMPLING, 13>::default(),
-        RowHandler420::<DESTINATION_CHANNELS, SAMPLING, 13>::default(),
+        row,
+        row420,
     )
 }
 
@@ -1191,6 +1236,58 @@ mod tests {
     use super::*;
     use crate::{rgb_to_yuv420, rgb_to_yuv422, rgb_to_yuv444, yuv444_to_rgb, YuvPlanarImageMut};
     use rand::RngExt;
+
+    #[test]
+    fn planar_rgb_and_rgba_match_across_row_boundaries() {
+        type Convert = fn(
+            &YuvPlanarImage<u8>,
+            &mut [u8],
+            u32,
+            YuvRange,
+            YuvStandardMatrix,
+        ) -> Result<(), YuvError>;
+        let cases: [(usize, usize, Convert, Convert); 3] = [
+            (2, 2, yuv420_to_rgb, yuv420_to_rgba),
+            (2, 1, yuv422_to_rgb, yuv422_to_rgba),
+            (1, 1, yuv444_to_rgb, yuv444_to_rgba),
+        ];
+        const HEIGHT: usize = 5;
+        let matrix = YuvStandardMatrix::Bt709;
+        for (sx, sy, to_rgb, to_rgba) in cases {
+            for width in [1usize, 7, 8, 15, 16, 31, 32, 33, 62, 64, 65] {
+                let cw = width.div_ceil(sx);
+                let chroma_len = cw * HEIGHT.div_ceil(sy);
+                let y: Vec<_> = (0..width * HEIGHT).map(|i| (i * 37 + 11) as u8).collect();
+                let u: Vec<_> = (0..chroma_len).map(|i| (i * 91 + 5) as u8).collect();
+                let v: Vec<_> = (0..chroma_len).map(|i| (i * 53 + 7) as u8).collect();
+                let image = YuvPlanarImage {
+                    width: width as u32,
+                    height: HEIGHT as u32,
+                    y_plane: &y,
+                    y_stride: width as u32,
+                    u_plane: &u,
+                    u_stride: cw as u32,
+                    v_plane: &v,
+                    v_stride: cw as u32,
+                };
+                for range in [YuvRange::Full, YuvRange::Limited] {
+                    // Force the RGBA conversion to process individual rows while
+                    // allowing the RGB conversion to merge rows when possible.
+                    let stride = 4 * width + 5;
+                    let mut rgb = vec![0; 3 * width * HEIGHT];
+                    let mut rgba = vec![0xab; stride * HEIGHT];
+                    to_rgb(&image, &mut rgb, 3 * width as u32, range, matrix).unwrap();
+                    to_rgba(&image, &mut rgba, stride as u32, range, matrix).unwrap();
+                    for (src, dst) in rgb.chunks_exact(3 * width).zip(rgba.chunks_exact(stride)) {
+                        for (p, q) in src.chunks_exact(3).zip(dst.chunks_exact(4)) {
+                            assert_eq!(q, [p[0], p[1], p[2], 255]);
+                        }
+                        assert_eq!(&dst[4 * width..], &[0xab; 5]);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_yuv444_limited_range_luma_bias_in_residue_block() {

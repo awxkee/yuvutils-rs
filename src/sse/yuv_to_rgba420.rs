@@ -93,7 +93,7 @@ unsafe fn sse_yuv_to_rgba_row_impl420<const DESTINATION_CHANNELS: u8>(
     let zeros = _mm_setzero_si128();
     let reshuffle = _mm_setr_epi8(0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7);
 
-    while cx + 16 < width {
+    while cx + 16 <= width {
         let yvl0 = _mm_loadu_si128(y_plane0.get_unchecked(cx..).as_ptr() as *const __m128i);
         let yvl1 = _mm_loadu_si128(y_plane1.get_unchecked(cx..).as_ptr() as *const __m128i);
         let uvl0 = _xx_load_si64(u_ptr.add(uv_x));
@@ -183,7 +183,7 @@ unsafe fn sse_yuv_to_rgba_row_impl420<const DESTINATION_CHANNELS: u8>(
         uv_x += 8;
     }
 
-    while cx + 8 < width {
+    while cx + 8 <= width {
         let y_values0 = _mm_subs_epu8(_xx_load_si64(y_plane0.get_unchecked(cx..).as_ptr()), y_corr);
         let y_values1 = _mm_subs_epu8(_xx_load_si64(y_plane1.get_unchecked(cx..).as_ptr()), y_corr);
 
@@ -245,5 +245,25 @@ unsafe fn sse_yuv_to_rgba_row_impl420<const DESTINATION_CHANNELS: u8>(
         uv_x += 4;
     }
 
+    if cx < width {
+        let diff = width - cx;
+        let count = diff.div_ceil(2);
+        crate::yuv_to_rgba::planar_tail::<8, 2>(
+            [&y_plane0[cx..width], &y_plane1[cx..width]],
+            &u_plane[uv_x..uv_x + count],
+            &v_plane[uv_x..uv_x + count],
+            [
+                &mut rgba0[cx * channels..width * channels],
+                &mut rgba1[cx * channels..width * channels],
+            ],
+            |[y0, y1], u, v, [d0, d1]| {
+                sse_yuv_to_rgba_row420::<DESTINATION_CHANNELS>(
+                    range, transform, y0, y1, u, v, d0, d1, 0, 0, 8,
+                )
+            },
+        );
+        cx = width;
+        uv_x += count;
+    }
     ProcessedOffset { cx, ux: uv_x }
 }

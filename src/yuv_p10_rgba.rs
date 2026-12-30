@@ -50,6 +50,32 @@ type RowHandler = fn(
     transform: &CbCrInverseTransform<i32>,
 );
 
+type PairHandler =
+    fn([&[u16]; 2], &[u16], &[u16], [&mut [u8]; 2], &YuvChromaRange, &CbCrInverseTransform<i32>);
+
+fn pair_handler<const DEST: u8, const ENDIAN: u8, const POS: u8, const DEPTH: usize>(
+) -> Option<PairHandler> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        Some(crate::neon::neon_yuv_p16_to_rgba8_420::<DEST, ENDIAN, POS, DEPTH>)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), feature = "avx"))]
+        {
+            // Keep the selected AVX-512 row implementation when available.
+            #[cfg(feature = "nightly_avx512")]
+            if std::arch::is_x86_feature_detected!("avx512bw") {
+                return None;
+            }
+            if std::arch::is_x86_feature_detected!("avx2") {
+                return Some(crate::avx2::avx_yuv_p16_to_rgba8_420::<DEST, ENDIAN, POS, DEPTH>);
+            }
+        }
+        None
+    }
+}
+
 fn make_simd_row_executor<
     const DESTINATION_CHANNELS: u8,
     const SAMPLING: u8,
@@ -187,8 +213,7 @@ fn yuv_p16_to_image_ant<
     fn qrshr<const BIT_DEPTH: usize>(val: i32) -> i32 {
         let total_shift = PRECISION + (BIT_DEPTH as i32 - 8);
         let rounding: i32 = 1 << (total_shift - 1);
-        let max_value: i32 = (1 << BIT_DEPTH) - 1;
-        ((val + rounding) >> total_shift).min(max_value).max(0)
+        ((val + rounding) >> total_shift).clamp(0, u8::MAX as i32)
     }
 
     let wide_row_handler = make_simd_row_executor::<
@@ -278,6 +303,16 @@ fn yuv_p16_to_image_ant<
     let (y_plane, u_plane, v_plane) = image.projected_planes(chroma_subsampling);
     let rgba = projected_rgba_plane_mut(rgba, image.width, image.height, rgba_stride, dst_chans);
 
+    if !cfg!(feature = "rayon")
+        && image.has_contiguous_rows(chroma_subsampling)
+        && rgba_stride as usize == image.width as usize * channels
+    {
+        if let Some(handler) = wide_row_handler {
+            handler(y_plane, u_plane, v_plane, rgba, &chroma_range, &i_transform);
+            return Ok(());
+        }
+    }
+
     if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
         let iter;
         #[cfg(feature = "rayon")]
@@ -364,9 +399,9 @@ fn yuv_p16_to_image_ant<
         {
             iter = rgba
                 .par_chunks_mut(rgba_stride as usize * 2)
-                .zip(y_plane.par_chunks_exact(image.y_stride as usize * 2))
-                .zip(u_plane.par_chunks_exact(image.u_stride as usize))
-                .zip(v_plane.par_chunks_exact(image.v_stride as usize));
+                .zip(y_plane.par_chunks(image.y_stride as usize * 2))
+                .zip(u_plane.par_chunks(image.u_stride as usize))
+                .zip(v_plane.par_chunks(image.v_stride as usize));
         }
         #[cfg(not(feature = "rayon"))]
         {
@@ -376,18 +411,22 @@ fn yuv_p16_to_image_ant<
                 .zip(u_plane.chunks(image.u_stride as usize))
                 .zip(v_plane.chunks(image.v_stride as usize));
         }
+        let pair = pair_handler::<DESTINATION_CHANNELS, ENDIANNESS, BYTES_POSITION, BIT_DEPTH>();
+        let w = image.width as usize;
         iter.take(image.height as usize / 2)
             .for_each(|(((rgba, y_plane), u_plane), v_plane)| {
-                for (rgba, y_plane) in rgba
-                    .chunks_mut(rgba_stride as usize)
-                    .zip(y_plane.chunks(image.y_stride as usize))
-                {
-                    process_halved_chroma_row(
-                        &y_plane[..image.width as usize],
-                        &u_plane[..(image.width as usize).div_ceil(2)],
-                        &v_plane[..(image.width as usize).div_ceil(2)],
-                        &mut rgba[..image.width as usize * channels],
-                    );
+                let (y0, y1) = y_plane.split_at(image.y_stride as usize);
+                let (d0, d1) = rgba.split_at_mut(rgba_stride as usize);
+                let ys = [&y0[..w], &y1[..w]];
+                let dst = [&mut d0[..w * channels], &mut d1[..w * channels]];
+                let u = &u_plane[..w.div_ceil(2)];
+                let v = &v_plane[..w.div_ceil(2)];
+                if let Some(f) = pair {
+                    f(ys, u, v, dst, &chroma_range, &i_transform);
+                } else {
+                    for (y, d) in ys.into_iter().zip(dst) {
+                        process_halved_chroma_row(y, u, v, d);
+                    }
                 }
             });
 
@@ -426,10 +465,9 @@ and converts it to ", $px_written," format with 8 bit-depth precision per channe
 * `range` - The YUV range (limited or full).
 * `matrix` - The YUV standard matrix (BT.601 or BT.709 or BT.2020 or other).
 
-# Panics
+# Errors
 
-This function panics if the lengths of the planes or the input ", $px_written," data are not valid based
-on the specified width, height, and strides, or if invalid YUV range or matrix is provided.")]
+Returns an error for invalid dimensions, strides or buffer lengths.")]
         pub fn $method(
             planar_image: &YuvPlanarImage<u16>,
             dst: &mut [u8],
@@ -484,7 +522,7 @@ build_cnv!(
 build_cnv!(
     i010_be_to_bgra,
     YuvChromaSubsampling::Yuv420,
-    YuvSourceChannels::Rgba,
+    YuvSourceChannels::Bgra,
     10,
     "YUV 420 10-bit",
     "BGRA",
@@ -541,7 +579,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgba,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "RGBA",
     "rgba",
     YuvEndianness::LittleEndian
@@ -552,7 +590,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgba,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "RGBA",
     "rgba",
     YuvEndianness::BigEndian
@@ -563,7 +601,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Bgra,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "BGRA",
     "bgra",
     YuvEndianness::LittleEndian
@@ -572,9 +610,9 @@ build_cnv!(
 build_cnv!(
     i210_be_to_bgra,
     YuvChromaSubsampling::Yuv422,
-    YuvSourceChannels::Rgba,
+    YuvSourceChannels::Bgra,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "BGRA",
     "bgra",
     YuvEndianness::BigEndian
@@ -585,7 +623,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgb,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "RGB",
     "rgb",
     YuvEndianness::LittleEndian
@@ -596,7 +634,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgb,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "RGB",
     "rgb",
     YuvEndianness::BigEndian
@@ -607,7 +645,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Bgr,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "BGR",
     "bgr",
     YuvEndianness::LittleEndian
@@ -618,7 +656,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Bgr,
     10,
-    "YUV 420 10-bit",
+    "YUV 422 10-bit",
     "BGR",
     "bgr",
     YuvEndianness::BigEndian
@@ -660,7 +698,7 @@ build_cnv!(
 build_cnv!(
     i012_be_to_bgra,
     YuvChromaSubsampling::Yuv420,
-    YuvSourceChannels::Rgba,
+    YuvSourceChannels::Bgra,
     12,
     "YUV 420 12-bit",
     "BGRA",
@@ -717,7 +755,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgba,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "RGBA",
     "rgba",
     YuvEndianness::LittleEndian
@@ -728,7 +766,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgba,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "RGBA",
     "rgba",
     YuvEndianness::BigEndian
@@ -739,7 +777,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Bgra,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "BGRA",
     "bgra",
     YuvEndianness::LittleEndian
@@ -748,9 +786,9 @@ build_cnv!(
 build_cnv!(
     i212_be_to_bgra,
     YuvChromaSubsampling::Yuv422,
-    YuvSourceChannels::Rgba,
+    YuvSourceChannels::Bgra,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "BGRA",
     "bgra",
     YuvEndianness::BigEndian
@@ -761,7 +799,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgb,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "RGB",
     "rgb",
     YuvEndianness::LittleEndian
@@ -772,7 +810,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Rgb,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "RGB",
     "rgb",
     YuvEndianness::BigEndian
@@ -783,7 +821,7 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Bgr,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "BGR",
     "bgr",
     YuvEndianness::LittleEndian
@@ -794,12 +832,44 @@ build_cnv!(
     YuvChromaSubsampling::Yuv422,
     YuvSourceChannels::Bgr,
     12,
-    "YUV 420 12-bit",
+    "YUV 422 12-bit",
     "BGR",
     "bgr",
     YuvEndianness::BigEndian
 );
 
+build_cnv!(
+    i410_to_rgb,
+    YuvChromaSubsampling::Yuv444,
+    YuvSourceChannels::Rgb,
+    10,
+    "YUV 444 10-bit",
+    "RGB",
+    "rgb",
+    YuvEndianness::LittleEndian
+);
+#[cfg(feature = "big_endian")]
+build_cnv!(
+    i410_be_to_rgb,
+    YuvChromaSubsampling::Yuv444,
+    YuvSourceChannels::Rgb,
+    10,
+    "YUV 444 10-bit",
+    "RGB",
+    "rgb",
+    YuvEndianness::BigEndian
+);
+#[cfg(feature = "big_endian")]
+build_cnv!(
+    i412_be_to_rgb,
+    YuvChromaSubsampling::Yuv444,
+    YuvSourceChannels::Rgb,
+    12,
+    "YUV 444 12-bit",
+    "RGB",
+    "rgb",
+    YuvEndianness::BigEndian
+);
 build_cnv!(
     i410_to_rgba,
     YuvChromaSubsampling::Yuv444,
@@ -865,6 +935,74 @@ mod tests {
         YuvRange,
         YuvStandardMatrix,
     ) -> Result<(), YuvError>;
+
+    #[cfg(feature = "big_endian")]
+    #[test]
+    fn big_endian_channel_order() {
+        let cases: [(Converter, Converter, u16); 6] = [
+            (i010_to_bgra, i010_be_to_bgra, 10),
+            (i210_to_bgra, i210_be_to_bgra, 10),
+            (i012_to_bgra, i012_be_to_bgra, 12),
+            (i212_to_bgra, i212_be_to_bgra, 12),
+            (i410_to_rgb, i410_be_to_rgb, 10),
+            (i412_to_rgb, i412_be_to_rgb, 12),
+        ];
+        for (le, be, depth) in cases {
+            let run = |decode: Converter, word: fn(u16) -> u16| {
+                let scale = 1 << (depth - 8);
+                let image = YuvPlanarImage {
+                    width: 33,
+                    height: 1,
+                    y_plane: &[word(120 * scale); 33],
+                    y_stride: 33,
+                    u_plane: &[word(60 * scale); 33],
+                    u_stride: 33,
+                    v_plane: &[word(160 * scale); 33],
+                    v_stride: 33,
+                };
+                let mut out = [0; 33 * 4];
+                decode(
+                    &image,
+                    &mut out,
+                    33 * 4,
+                    YuvRange::Full,
+                    YuvStandardMatrix::Bt709,
+                )
+                .unwrap();
+                out
+            };
+            let expected = run(le, u16::to_le);
+            assert_ne!(expected[0], expected[2]);
+            assert_eq!(expected, run(be, u16::to_be));
+        }
+    }
+
+    #[test]
+    fn highlights_saturate_at_eight_bits() {
+        for (depth, decode) in [(10, i410_to_rgb as Converter), (12, i412_to_rgb)] {
+            let max = (1u16 << depth) - 1;
+            let image = YuvPlanarImage {
+                width: 1,
+                height: 1,
+                y_plane: &[max],
+                y_stride: 1,
+                u_plane: &[max],
+                u_stride: 1,
+                v_plane: &[max],
+                v_stride: 1,
+            };
+            let mut rgb = [0; 3];
+            decode(
+                &image,
+                &mut rgb,
+                3,
+                YuvRange::Full,
+                YuvStandardMatrix::Bt709,
+            )
+            .unwrap();
+            assert_eq!((rgb[0], rgb[2]), (255, 255));
+        }
+    }
 
     #[test]
     fn p16_to_rgb8_any_width_matches_wider_image() {

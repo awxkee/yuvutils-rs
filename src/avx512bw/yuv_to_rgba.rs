@@ -137,7 +137,7 @@ unsafe fn avx512_yuv_to_rgba_impl<
     let v_g_coeff_1 = _mm512_set1_epi16(transform.g_coeff_1 as i16);
     let v_g_coeff_2 = _mm512_set1_epi16(transform.g_coeff_2 as i16);
 
-    while cx + 128 < width {
+    while cx + 128 <= width {
         let y_vl0 = _mm512_loadu_si512(y_ptr.add(cx) as *const _);
         let y_vl1 = _mm512_loadu_si512(y_ptr.add(cx + 64) as *const _);
 
@@ -302,7 +302,7 @@ unsafe fn avx512_yuv_to_rgba_impl<
         }
     }
 
-    while cx + 64 < width {
+    while cx + 64 <= width {
         let y_values = _mm512_subs_epu8(_mm512_loadu_si512(y_ptr.add(cx) as *const _), y_corr);
 
         let (u_high0, v_high0, u_low0, v_low0);
@@ -400,5 +400,26 @@ unsafe fn avx512_yuv_to_rgba_impl<
         }
     }
 
+    if cx < width {
+        let diff = width - cx;
+        let count = if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
+            diff
+        } else {
+            diff.div_ceil(2)
+        };
+        crate::yuv_to_rgba::planar_tail::<64, 1>(
+            [&y_plane[cx..width]],
+            &u_plane[uv_x..uv_x + count],
+            &v_plane[uv_x..uv_x + count],
+            [&mut rgba[cx * channels..width * channels]],
+            |[y], u, v, [d]| {
+                avx512_yuv_to_rgba::<DESTINATION_CHANNELS, SAMPLING, HAS_VBMI>(
+                    range, transform, y, u, v, d, 0, 0, 64,
+                )
+            },
+        );
+        cx = width;
+        uv_x += count;
+    }
     ProcessedOffset { cx, ux: uv_x }
 }

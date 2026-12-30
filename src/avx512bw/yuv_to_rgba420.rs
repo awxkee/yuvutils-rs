@@ -137,7 +137,7 @@ unsafe fn avx512_yuv_to_rgba_impl420<const DESTINATION_CHANNELS: u8, const HAS_V
     let v_g_coeff_1 = _mm512_set1_epi16(transform.g_coeff_1 as i16);
     let v_g_coeff_2 = _mm512_set1_epi16(transform.g_coeff_2 as i16);
 
-    while cx + 64 < width {
+    while cx + 64 <= width {
         let y_vl0 = _mm512_loadu_si512(y_plane0.get_unchecked(cx..).as_ptr() as *const _);
         let y_vl1 = _mm512_loadu_si512(y_plane1.get_unchecked(cx..).as_ptr() as *const _);
 
@@ -239,5 +239,25 @@ unsafe fn avx512_yuv_to_rgba_impl420<const DESTINATION_CHANNELS: u8, const HAS_V
         uv_x += 32;
     }
 
+    if cx < width {
+        let diff = width - cx;
+        let count = diff.div_ceil(2);
+        crate::yuv_to_rgba::planar_tail::<64, 2>(
+            [&y_plane0[cx..width], &y_plane1[cx..width]],
+            &u_plane[uv_x..uv_x + count],
+            &v_plane[uv_x..uv_x + count],
+            [
+                &mut rgba0[cx * channels..width * channels],
+                &mut rgba1[cx * channels..width * channels],
+            ],
+            |[y0, y1], u, v, [d0, d1]| {
+                avx512_yuv_to_rgba420::<DESTINATION_CHANNELS, HAS_VBMI>(
+                    range, transform, y0, y1, u, v, d0, d1, 0, 0, 64,
+                )
+            },
+        );
+        cx = width;
+        uv_x += count;
+    }
     ProcessedOffset { cx, ux: uv_x }
 }

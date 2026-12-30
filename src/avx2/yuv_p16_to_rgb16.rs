@@ -27,13 +27,11 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use crate::avx2::avx2_utils::{
-    _avx_from_msb_epi16, _mm256_expand_bp_by2, _mm256_from_msb_epi16, _mm256_interleave_epi16,
-    _mm256_store_interleave_rgb16_for_yuv,
+use super::avx2_utils::{
+    _mm256_expand_bp_by2, _mm256_from_msb_epi16, _mm256_store_interleave_rgb16_for_yuv,
 };
 use crate::yuv_support::{
-    CbCrInverseTransform, YuvBytesPacking, YuvChromaRange, YuvChromaSubsampling, YuvEndianness,
-    YuvSourceChannels,
+    CbCrInverseTransform, YuvBytesPacking, YuvChromaRange, YuvChromaSubsampling, YuvSourceChannels,
 };
 #[cfg(target_arch = "x86")]
 use std::arch::x86::*;
@@ -85,344 +83,277 @@ unsafe fn avx_yuv_p16_to_rgba_row_impl<
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
 ) {
-    let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
-    let channels = destination_channels.get_channels_count();
-    let chroma_subsampling: YuvChromaSubsampling = SAMPLING.into();
-    let _endianness: YuvEndianness = ENDIANNESS.into();
-    let bytes_position: YuvBytesPacking = BYTES_POSITION.into();
-    let cr_coef = transform.cr_coef;
-    let cb_coef = transform.cb_coef;
-    let y_coef = transform.y_coef;
-    let g_coef_1 = transform.g_coeff_1;
-    let g_coef_2 = transform.g_coeff_2;
-
-    let bias_y = range.bias_y as i32;
-    let bias_uv = range.bias_uv as i32;
-
-    let v_max_colors = _mm256_set1_epi16((1i16 << BIT_DEPTH as i16) - 1);
-
-    let y_corr = _mm256_set1_epi16(bias_y as i16);
-    let uv_corr = _mm256_set1_epi16(bias_uv as i16);
-    let uv_corr_q = _mm256_set1_epi16(bias_uv as i16);
-    let v_luma_coeff = _mm256_set1_epi16(y_coef as i16);
-    let v_cr_coeff = _mm256_set1_epi16(cr_coef as i16);
-    let v_cb_coeff = _mm256_set1_epi16(cb_coef as i16);
-    let zeros = _mm256_setzero_si256();
-    let v_g_coeff_1 = _mm256_set1_epi16(-(g_coef_1 as i16));
-    let v_g_coeff_2 = _mm256_set1_epi16(-(g_coef_2 as i16));
-
-    let mut cx = 0usize;
-    let mut ux = 0usize;
-
-    #[cfg(feature = "big_endian")]
-    let big_endian_shuffle_flag = _mm256_setr_epi8(
-        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14, 1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10,
-        13, 12, 15, 14,
+    let halved = YuvChromaSubsampling::from(SAMPLING) != YuvChromaSubsampling::Yuv444;
+    convert_rows::<DESTINATION_CHANNELS, ENDIANNESS, BYTES_POSITION, BIT_DEPTH, 1>(
+        [y_plane],
+        u_plane,
+        v_plane,
+        [bgra],
+        width as usize,
+        halved,
+        range,
+        transform,
     );
+}
 
-    #[cfg(feature = "big_endian")]
-    let big_endian_shuffle_flag_sse =
-        _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
-
-    const SCALE: i32 = 2;
-
-    while cx + 32 <= width as usize {
-        let dst_ptr = bgra.get_unchecked_mut(cx * channels..);
-
-        let mut y_vl0 = _mm256_loadu_si256(y_plane.get_unchecked(cx..).as_ptr() as *const __m256i);
-        let mut y_vl1 =
-            _mm256_loadu_si256(y_plane.get_unchecked((cx + 16)..).as_ptr() as *const __m256i);
-
-        #[cfg(feature = "big_endian")]
-        if _endianness == YuvEndianness::BigEndian {
-            y_vl0 = _mm256_shuffle_epi8(y_vl0, big_endian_shuffle_flag);
-            y_vl1 = _mm256_shuffle_epi8(y_vl1, big_endian_shuffle_flag);
-        }
-        if bytes_position == YuvBytesPacking::MostSignificantBytes {
-            y_vl0 = _mm256_from_msb_epi16::<BIT_DEPTH>(y_vl0);
-            y_vl1 = _mm256_from_msb_epi16::<BIT_DEPTH>(y_vl1);
-        }
-        let mut y_values0 = _mm256_subs_epu16(y_vl0, y_corr);
-        let mut y_values1 = _mm256_subs_epu16(y_vl1, y_corr);
-
-        let mut u_values0;
-        let mut v_values0;
-
-        let mut u_values1;
-        let mut v_values1;
-
-        match chroma_subsampling {
-            YuvChromaSubsampling::Yuv420 | YuvChromaSubsampling::Yuv422 => {
-                let mut u_vals =
-                    _mm256_loadu_si256(u_plane.get_unchecked(ux..).as_ptr() as *const __m256i);
-                let mut v_vals =
-                    _mm256_loadu_si256(v_plane.get_unchecked(ux..).as_ptr() as *const __m256i);
-
-                #[cfg(feature = "big_endian")]
-                if _endianness == YuvEndianness::BigEndian {
-                    u_vals = _mm256_shuffle_epi8(u_vals, big_endian_shuffle_flag);
-                    v_vals = _mm256_shuffle_epi8(v_vals, big_endian_shuffle_flag);
-                }
-                if bytes_position == YuvBytesPacking::MostSignificantBytes {
-                    u_vals = _mm256_from_msb_epi16::<BIT_DEPTH>(u_vals);
-                    v_vals = _mm256_from_msb_epi16::<BIT_DEPTH>(v_vals);
-                }
-
-                (u_values0, u_values1) = _mm256_interleave_epi16(u_vals, u_vals);
-                (v_values0, v_values1) = _mm256_interleave_epi16(v_vals, v_vals);
-
-                u_values0 = _mm256_sub_epi16(u_values0, uv_corr);
-                v_values0 = _mm256_sub_epi16(v_values0, uv_corr);
-
-                u_values1 = _mm256_sub_epi16(u_values1, uv_corr);
-                v_values1 = _mm256_sub_epi16(v_values1, uv_corr);
-            }
-            YuvChromaSubsampling::Yuv444 => {
-                let mut u_vals0 =
-                    _mm256_loadu_si256(u_plane.get_unchecked(ux..).as_ptr() as *const __m256i);
-                let mut v_vals0 =
-                    _mm256_loadu_si256(v_plane.get_unchecked(ux..).as_ptr() as *const __m256i);
-                let mut u_vals1 = _mm256_loadu_si256(
-                    u_plane.get_unchecked((ux + 16)..).as_ptr() as *const __m256i
-                );
-                let mut v_vals1 = _mm256_loadu_si256(
-                    v_plane.get_unchecked((ux + 16)..).as_ptr() as *const __m256i
-                );
-
-                #[cfg(feature = "big_endian")]
-                if _endianness == YuvEndianness::BigEndian {
-                    u_vals0 = _mm256_shuffle_epi8(u_vals0, big_endian_shuffle_flag);
-                    v_vals0 = _mm256_shuffle_epi8(v_vals0, big_endian_shuffle_flag);
-
-                    u_vals1 = _mm256_shuffle_epi8(u_vals1, big_endian_shuffle_flag);
-                    v_vals1 = _mm256_shuffle_epi8(v_vals1, big_endian_shuffle_flag);
-                }
-                if bytes_position == YuvBytesPacking::MostSignificantBytes {
-                    u_vals0 = _mm256_from_msb_epi16::<BIT_DEPTH>(u_vals0);
-                    v_vals0 = _mm256_from_msb_epi16::<BIT_DEPTH>(v_vals0);
-                    u_vals1 = _mm256_from_msb_epi16::<BIT_DEPTH>(u_vals1);
-                    v_vals1 = _mm256_from_msb_epi16::<BIT_DEPTH>(v_vals1);
-                }
-                u_values0 = _mm256_sub_epi16(u_vals0, uv_corr);
-                v_values0 = _mm256_sub_epi16(v_vals0, uv_corr);
-
-                u_values1 = _mm256_sub_epi16(u_vals1, uv_corr);
-                v_values1 = _mm256_sub_epi16(v_vals1, uv_corr);
-            }
-        }
-
-        u_values0 = _mm256_slli_epi16::<SCALE>(u_values0);
-        v_values0 = _mm256_slli_epi16::<SCALE>(v_values0);
-        y_values0 = _mm256_expand_bp_by2::<BIT_DEPTH>(y_values0);
-
-        u_values1 = _mm256_slli_epi16::<SCALE>(u_values1);
-        v_values1 = _mm256_slli_epi16::<SCALE>(v_values1);
-        y_values1 = _mm256_expand_bp_by2::<BIT_DEPTH>(y_values1);
-
-        let y_vals0 = _mm256_mulhrs_epi16(y_values0, v_luma_coeff);
-        let y_vals1 = _mm256_mulhrs_epi16(y_values1, v_luma_coeff);
-
-        let rvl0 = _mm256_mulhrs_epi16(v_values0, v_cr_coeff);
-        let bvl0 = _mm256_mulhrs_epi16(u_values0, v_cb_coeff);
-        let gvl0 = _mm256_mulhrs_epi16(v_values0, v_g_coeff_1);
-        let gvl1 = _mm256_mulhrs_epi16(u_values0, v_g_coeff_2);
-
-        let r_vals0 = _mm256_add_epi16(y_vals0, rvl0);
-        let b_vals0 = _mm256_add_epi16(y_vals0, bvl0);
-        let g_vals0 = _mm256_add_epi16(_mm256_add_epi16(y_vals0, gvl0), gvl1);
-
-        let rvl1 = _mm256_mulhrs_epi16(v_values1, v_cr_coeff);
-        let bvl1 = _mm256_mulhrs_epi16(u_values1, v_cb_coeff);
-        let gvl10 = _mm256_mulhrs_epi16(v_values1, v_g_coeff_1);
-        let gvl11 = _mm256_mulhrs_epi16(u_values1, v_g_coeff_2);
-
-        let r_vals1 = _mm256_add_epi16(y_vals1, rvl1);
-        let b_vals1 = _mm256_add_epi16(y_vals1, bvl1);
-        let g_vals1 = _mm256_add_epi16(_mm256_add_epi16(y_vals1, gvl10), gvl11);
-
-        let zr0 = _mm256_max_epi16(r_vals0, zeros);
-        let zg0 = _mm256_max_epi16(g_vals0, zeros);
-        let zb0 = _mm256_max_epi16(b_vals0, zeros);
-
-        let zr1 = _mm256_max_epi16(r_vals1, zeros);
-        let zg1 = _mm256_max_epi16(g_vals1, zeros);
-        let zb1 = _mm256_max_epi16(b_vals1, zeros);
-
-        let r_values0 = _mm256_min_epu16(zr0, v_max_colors);
-        let g_values0 = _mm256_min_epu16(zg0, v_max_colors);
-        let b_values0 = _mm256_min_epu16(zb0, v_max_colors);
-
-        let r_values1 = _mm256_min_epu16(zr1, v_max_colors);
-        let g_values1 = _mm256_min_epu16(zg1, v_max_colors);
-        let b_values1 = _mm256_min_epu16(zb1, v_max_colors);
-
-        _mm256_store_interleave_rgb16_for_yuv::<DESTINATION_CHANNELS>(
-            dst_ptr.as_mut_ptr(),
-            r_values0,
-            g_values0,
-            b_values0,
-            v_max_colors,
-        );
-
-        _mm256_store_interleave_rgb16_for_yuv::<DESTINATION_CHANNELS>(
-            dst_ptr.get_unchecked_mut(16 * channels..).as_mut_ptr(),
-            r_values1,
-            g_values1,
-            b_values1,
-            v_max_colors,
-        );
-
-        cx += 32;
-
-        match chroma_subsampling {
-            YuvChromaSubsampling::Yuv420 | YuvChromaSubsampling::Yuv422 => {
-                ux += 16;
-            }
-            YuvChromaSubsampling::Yuv444 => {
-                ux += 32;
-            }
-        }
-    }
-
-    while cx + 16 <= width as usize {
-        let dst_ptr = bgra.get_unchecked_mut(cx * channels..);
-
-        let mut y_vl = _mm256_loadu_si256(y_plane.get_unchecked(cx..).as_ptr() as *const __m256i);
-
-        #[cfg(feature = "big_endian")]
-        if _endianness == YuvEndianness::BigEndian {
-            y_vl = _mm256_shuffle_epi8(y_vl, big_endian_shuffle_flag);
-        }
-
-        if bytes_position == YuvBytesPacking::MostSignificantBytes {
-            y_vl = _mm256_from_msb_epi16::<BIT_DEPTH>(y_vl);
-        }
-        let mut y_values = _mm256_subs_epu16(y_vl, y_corr);
-
-        let mut u_values;
-        let mut v_values;
-
-        match chroma_subsampling {
-            YuvChromaSubsampling::Yuv420 | YuvChromaSubsampling::Yuv422 => {
-                let mut u_vals =
-                    _mm_loadu_si128(u_plane.get_unchecked(ux..).as_ptr() as *const __m128i);
-                let mut v_vals =
-                    _mm_loadu_si128(v_plane.get_unchecked(ux..).as_ptr() as *const __m128i);
-
-                #[cfg(feature = "big_endian")]
-                if _endianness == YuvEndianness::BigEndian {
-                    u_vals = _mm_shuffle_epi8(u_vals, big_endian_shuffle_flag_sse);
-                    v_vals = _mm_shuffle_epi8(v_vals, big_endian_shuffle_flag_sse);
-                }
-                if bytes_position == YuvBytesPacking::MostSignificantBytes {
-                    u_vals = _avx_from_msb_epi16::<BIT_DEPTH>(u_vals);
-                    v_vals = _avx_from_msb_epi16::<BIT_DEPTH>(v_vals);
-                }
-
-                let u_expanded = _mm256_set_m128i(
-                    _mm_unpackhi_epi16(u_vals, u_vals),
-                    _mm_unpacklo_epi16(u_vals, u_vals),
-                ); // [A7, A6, ..., A0 | A7, A6, ..., A0]
-                let v_expanded = _mm256_set_m128i(
-                    _mm_unpackhi_epi16(v_vals, v_vals),
-                    _mm_unpacklo_epi16(v_vals, v_vals),
-                ); // [A7, A6, ..., A0 | A7, A6, ..., A0]
-                u_values = _mm256_sub_epi16(u_expanded, uv_corr);
-                v_values = _mm256_sub_epi16(v_expanded, uv_corr);
-            }
-            YuvChromaSubsampling::Yuv444 => {
-                let mut u_vals =
-                    _mm256_loadu_si256(u_plane.get_unchecked(ux..).as_ptr() as *const __m256i);
-                let mut v_vals =
-                    _mm256_loadu_si256(v_plane.get_unchecked(ux..).as_ptr() as *const __m256i);
-
-                #[cfg(feature = "big_endian")]
-                if _endianness == YuvEndianness::BigEndian {
-                    u_vals = _mm256_shuffle_epi8(u_vals, big_endian_shuffle_flag);
-                    v_vals = _mm256_shuffle_epi8(v_vals, big_endian_shuffle_flag);
-                }
-
-                if bytes_position == YuvBytesPacking::MostSignificantBytes {
-                    u_vals = _mm256_from_msb_epi16::<BIT_DEPTH>(u_vals);
-                    v_vals = _mm256_from_msb_epi16::<BIT_DEPTH>(v_vals);
-                }
-                u_values = _mm256_sub_epi16(u_vals, uv_corr_q);
-                v_values = _mm256_sub_epi16(v_vals, uv_corr_q);
-            }
-        }
-
-        u_values = _mm256_slli_epi16::<SCALE>(u_values);
-        v_values = _mm256_slli_epi16::<SCALE>(v_values);
-        y_values = _mm256_expand_bp_by2::<BIT_DEPTH>(y_values);
-
-        let y_vals = _mm256_mulhrs_epi16(y_values, v_luma_coeff);
-
-        let r_vals = _mm256_add_epi16(y_vals, _mm256_mulhrs_epi16(v_values, v_cr_coeff));
-        let b_vals = _mm256_add_epi16(y_vals, _mm256_mulhrs_epi16(u_values, v_cb_coeff));
-        let g_vals = _mm256_add_epi16(
-            _mm256_add_epi16(y_vals, _mm256_mulhrs_epi16(v_values, v_g_coeff_1)),
-            _mm256_mulhrs_epi16(u_values, v_g_coeff_2),
-        );
-
-        let r_values = _mm256_min_epu16(_mm256_max_epi16(r_vals, zeros), v_max_colors);
-        let g_values = _mm256_min_epu16(_mm256_max_epi16(g_vals, zeros), v_max_colors);
-        let b_values = _mm256_min_epu16(_mm256_max_epi16(b_vals, zeros), v_max_colors);
-
-        _mm256_store_interleave_rgb16_for_yuv::<DESTINATION_CHANNELS>(
-            dst_ptr.as_mut_ptr(),
-            r_values,
-            g_values,
-            b_values,
-            v_max_colors,
-        );
-
-        cx += 16;
-        match chroma_subsampling {
-            YuvChromaSubsampling::Yuv420 | YuvChromaSubsampling::Yuv422 => {
-                ux += 8;
-            }
-            YuvChromaSubsampling::Yuv444 => {
-                ux += 16;
-            }
-        }
-    }
-
-    if cx < width as usize {
-        let diff = width as usize - cx;
-        assert!(diff <= 16);
-
-        let mut y_buffer: [u16; 16] = [0; 16];
-        let mut u_buffer: [u16; 16] = [0; 16];
-        let mut v_buffer: [u16; 16] = [0; 16];
-
-        let mut wh_rgba: [u16; 16 * 4] = [0; 16 * 4];
-        let (cut_rgba, _) = wh_rgba.split_at_mut(channels * 16);
-
-        y_buffer[..diff].copy_from_slice(&y_plane[cx..cx + diff]);
-        match chroma_subsampling {
-            YuvChromaSubsampling::Yuv420 | YuvChromaSubsampling::Yuv422 => {
-                let uv_size = diff.div_ceil(2);
-                u_buffer[..uv_size].copy_from_slice(&u_plane[ux..ux + uv_size]);
-                v_buffer[..uv_size].copy_from_slice(&v_plane[ux..ux + uv_size]);
-            }
-            YuvChromaSubsampling::Yuv444 => {
-                u_buffer[..diff].copy_from_slice(&u_plane[ux..ux + diff]);
-                v_buffer[..diff].copy_from_slice(&v_plane[ux..ux + diff]);
-            }
-        }
-
-        avx_yuv_p16_to_rgba_row_impl::<
+pub(crate) fn avx_yuv_p16_to_rgba_row420<
+    const DESTINATION_CHANNELS: u8,
+    const ENDIANNESS: u8,
+    const BYTES_POSITION: u8,
+    const BIT_DEPTH: usize,
+    const PRECISION: i32,
+>(
+    y_plane0: &[u16],
+    y_plane1: &[u16],
+    u_plane: &[u16],
+    v_plane: &[u16],
+    bgra0: &mut [u16],
+    bgra1: &mut [u16],
+    width: u32,
+    range: &YuvChromaRange,
+    transform: &CbCrInverseTransform<i32>,
+) {
+    unsafe {
+        avx_yuv_p16_to_rgba_row420_impl::<
             DESTINATION_CHANNELS,
-            SAMPLING,
             ENDIANNESS,
             BYTES_POSITION,
             BIT_DEPTH,
             PRECISION,
         >(
-            &y_buffer, &u_buffer, &v_buffer, cut_rgba, 16, range, transform,
-        );
+            y_plane0, y_plane1, u_plane, v_plane, bgra0, bgra1, width, range, transform,
+        )
+    }
+}
 
-        let rgba_dst = &mut bgra[cx * channels..cx * channels + channels * diff];
-        rgba_dst.copy_from_slice(&cut_rgba[..rgba_dst.len()]);
+#[target_feature(enable = "avx2")]
+unsafe fn avx_yuv_p16_to_rgba_row420_impl<
+    const DESTINATION_CHANNELS: u8,
+    const ENDIANNESS: u8,
+    const BYTES_POSITION: u8,
+    const BIT_DEPTH: usize,
+    const PRECISION: i32,
+>(
+    y_plane0: &[u16],
+    y_plane1: &[u16],
+    u_plane: &[u16],
+    v_plane: &[u16],
+    bgra0: &mut [u16],
+    bgra1: &mut [u16],
+    width: u32,
+    range: &YuvChromaRange,
+    transform: &CbCrInverseTransform<i32>,
+) {
+    convert_rows::<DESTINATION_CHANNELS, ENDIANNESS, BYTES_POSITION, BIT_DEPTH, 2>(
+        [y_plane0, y_plane1],
+        u_plane,
+        v_plane,
+        [bgra0, bgra1],
+        width as usize,
+        true,
+        range,
+        transform,
+    );
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Chroma {
+    pub(super) r: __m256i,
+    pub(super) g: __m256i,
+    pub(super) b: __m256i,
+}
+
+pub(super) struct Transform<const ENDIAN: u8, const POS: u8, const DEPTH: usize> {
+    y_bias: __m256i,
+    uv_bias: __m256i,
+    y_coef: __m256i,
+    cr: __m256i,
+    cb: __m256i,
+    g1: __m256i,
+    g2: __m256i,
+}
+
+impl<const ENDIAN: u8, const POS: u8, const DEPTH: usize> Transform<ENDIAN, POS, DEPTH> {
+    #[inline(always)]
+    pub(super) unsafe fn new(range: &YuvChromaRange, t: &CbCrInverseTransform<i32>) -> Self {
+        Self {
+            y_bias: _mm256_set1_epi16(range.bias_y as i16),
+            uv_bias: _mm256_set1_epi16(range.bias_uv as i16),
+            y_coef: _mm256_set1_epi16(t.y_coef as i16),
+            cr: _mm256_set1_epi16(t.cr_coef as i16),
+            cb: _mm256_set1_epi16(t.cb_coef as i16),
+            g1: _mm256_set1_epi16(-t.g_coeff_1 as i16),
+            g2: _mm256_set1_epi16(-t.g_coeff_2 as i16),
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load(ptr: *const u16) -> __m256i {
+        let mut x = _mm256_loadu_si256(ptr.cast());
+        #[cfg(feature = "big_endian")]
+        if crate::yuv_support::YuvEndianness::from(ENDIAN)
+            == crate::yuv_support::YuvEndianness::BigEndian
+        {
+            #[rustfmt::skip]
+            let swap=_mm256_setr_epi8(
+                1,0,3,2,5,4,7,6,9,8,11,10,13,12,15,14,
+                1,0,3,2,5,4,7,6,9,8,11,10,13,12,15,14,
+            );
+            x = _mm256_shuffle_epi8(x, swap);
+        }
+        if YuvBytesPacking::from(POS) == YuvBytesPacking::MostSignificantBytes {
+            x = _mm256_from_msb_epi16::<DEPTH>(x);
+        }
+        x
+    }
+
+    #[inline(always)]
+    unsafe fn chroma(&self, u: *const u16, v: *const u16) -> Chroma {
+        let u = _mm256_slli_epi16::<2>(_mm256_sub_epi16(Self::load(u), self.uv_bias));
+        let v = _mm256_slli_epi16::<2>(_mm256_sub_epi16(Self::load(v), self.uv_bias));
+        Chroma {
+            r: _mm256_mulhrs_epi16(v, self.cr),
+            g: _mm256_add_epi16(
+                _mm256_mulhrs_epi16(v, self.g1),
+                _mm256_mulhrs_epi16(u, self.g2),
+            ),
+            b: _mm256_mulhrs_epi16(u, self.cb),
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn duplicate(x: __m256i) -> (__m256i, __m256i) {
+        // Put samples 0..4 and 4..8 in the low half of each lane, then
+        // duplicate each sample to get consecutive groups of 16 pixels.
+        let x = _mm256_permute4x64_epi64::<0xd8>(x);
+        (_mm256_unpacklo_epi16(x, x), _mm256_unpackhi_epi16(x, x))
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn chroma32(
+        &self,
+        u: *const u16,
+        v: *const u16,
+        halved: bool,
+    ) -> [Chroma; 2] {
+        let c = self.chroma(u, v);
+        if !halved {
+            return [c, self.chroma(u.add(16), v.add(16))];
+        }
+        // Round the color contributions once per chroma pair, then reuse
+        // them for both horizontal neighbors and both rows of a 4:2:0 block.
+        let (r0, r1) = Self::duplicate(c.r);
+        let (g0, g1) = Self::duplicate(c.g);
+        let (b0, b1) = Self::duplicate(c.b);
+        [
+            Chroma {
+                r: r0,
+                g: g0,
+                b: b0,
+            },
+            Chroma {
+                r: r1,
+                g: g1,
+                b: b1,
+            },
+        ]
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn rgb<const BYTE_OUTPUT: bool>(
+        &self,
+        y: *const u16,
+        c: Chroma,
+    ) -> (__m256i, __m256i, __m256i) {
+        let y = _mm256_subs_epu16(Self::load(y), self.y_bias);
+        // The word path replicates the leading luma bits. The byte path
+        // has always used a plain shift before rounding each contribution.
+        let expanded = if BYTE_OUTPUT {
+            _mm256_slli_epi16::<2>(y)
+        } else {
+            _mm256_expand_bp_by2::<DEPTH>(y)
+        };
+        let y = _mm256_mulhrs_epi16(expanded, self.y_coef);
+        (
+            _mm256_add_epi16(y, c.r),
+            _mm256_add_epi16(y, c.g),
+            _mm256_add_epi16(y, c.b),
+        )
+    }
+
+    #[inline(always)]
+    unsafe fn store<const DEST: u8>(&self, y: *const u16, c: Chroma, dst: *mut u16) {
+        let (r, g, b) = self.rgb::<false>(y, c);
+        let zero = _mm256_setzero_si256();
+        let max = _mm256_set1_epi16((1 << DEPTH) - 1);
+        _mm256_store_interleave_rgb16_for_yuv::<DEST>(
+            dst,
+            _mm256_min_epi16(_mm256_max_epi16(r, zero), max),
+            _mm256_min_epi16(_mm256_max_epi16(g, zero), max),
+            _mm256_min_epi16(_mm256_max_epi16(b, zero), max),
+            max,
+        );
+    }
+}
+
+#[inline(always)]
+unsafe fn convert_rows<
+    const DEST: u8,
+    const ENDIAN: u8,
+    const POS: u8,
+    const DEPTH: usize,
+    const ROWS: usize,
+>(
+    y: [&[u16]; ROWS],
+    u: &[u16],
+    v: &[u16],
+    dst: [&mut [u16]; ROWS],
+    width: usize,
+    halved: bool,
+    range: &YuvChromaRange,
+    t: &CbCrInverseTransform<i32>,
+) {
+    let channels = YuvSourceChannels::from(DEST).get_channels_count();
+    let transform = Transform::<ENDIAN, POS, DEPTH>::new(range, t);
+    let mut x = 0;
+    let mut ux = 0;
+    while x + 32 <= width {
+        let chroma = transform.chroma32(u.as_ptr().add(ux), v.as_ptr().add(ux), halved);
+        for i in 0..ROWS {
+            for (k, &c) in chroma.iter().enumerate() {
+                let px = x + 16 * k;
+                transform.store::<DEST>(
+                    y[i].as_ptr().add(px),
+                    c,
+                    dst[i].as_mut_ptr().add(px * channels),
+                );
+            }
+        }
+        x += 32;
+        ux += if halved { 16 } else { 32 };
+    }
+    if x < width {
+        // A partial final block may still contain a full 16-sample chroma row.
+        let n = width - x;
+        let cn = if halved { n.div_ceil(2) } else { n };
+        let mut ub = [0; 32];
+        let mut vb = [0; 32];
+        ub[..cn].copy_from_slice(&u[ux..ux + cn]);
+        vb[..cn].copy_from_slice(&v[ux..ux + cn]);
+        let chroma = transform.chroma32(ub.as_ptr(), vb.as_ptr(), halved);
+        for i in 0..ROWS {
+            let mut yb = [0; 32];
+            let mut out = [0; 32 * 4];
+            yb[..n].copy_from_slice(&y[i][x..width]);
+            transform.store::<DEST>(yb.as_ptr(), chroma[0], out.as_mut_ptr());
+            if n > 16 {
+                transform.store::<DEST>(
+                    yb.as_ptr().add(16),
+                    chroma[1],
+                    out.as_mut_ptr().add(16 * channels),
+                );
+            }
+            dst[i][x * channels..width * channels].copy_from_slice(&out[..n * channels]);
+        }
     }
 }

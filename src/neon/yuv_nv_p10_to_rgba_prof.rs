@@ -26,7 +26,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::internals::ProcessedOffset;
 use crate::neon::utils::{neon_store_half_rgb8, vldq_s16_endian, vpackuq_n_shift16};
 use crate::neon::yuv_nv_p10_to_rgba::deinterleave_10_bit_uv;
 use crate::yuv_support::{
@@ -45,12 +44,9 @@ pub(crate) unsafe fn neon_yuv_nv12_p10_to_rgba_row_prof<
     y_plane: &[u16],
     uv_plane: &[u16],
     bgra: &mut [u8],
-    width: u32,
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
-    start_cx: usize,
-    start_ux: usize,
-) -> ProcessedOffset {
+) {
     let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
     let channels = destination_channels.get_channels_count();
     let chroma_subsampling: YuvChromaSubsampling = SAMPLING.into();
@@ -84,17 +80,30 @@ pub(crate) unsafe fn neon_yuv_nv12_p10_to_rgba_row_prof<
 
     let v_alpha = vdup_n_u8(255u8);
 
-    let base_val = vdupq_n_s32(1 << (PRECISION - 1));
+    // The doubling MAC has 15 fractional bits. Add the rounding
+    // bias at the target precision before the two narrowing shifts.
+    let base_val = vdupq_n_s32(if BIT_DEPTH == 12 {
+        1 << (PRECISION + 4 - 1)
+    } else {
+        1 << (PRECISION - 1)
+    });
+    let luma = |y| {
+        vreinterpretq_s16_u16(if BIT_DEPTH == 10 {
+            vqsubq_u16(y, y_corr)
+        } else {
+            vsubq_u16(y, y_corr)
+        })
+    };
 
-    let mut cx = start_cx;
-    let mut ux = start_ux;
+    let mut cx = 0;
+    let mut ux = 0;
 
-    while cx + 8 <= width as usize {
+    while cx + 8 <= y_plane.len() {
         let y_vl = vreinterpretq_u16_s16(vldq_s16_endian::<ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
             y_plane.get_unchecked(cx..).as_ptr(),
         ));
 
-        let y_values: int16x8_t = vreinterpretq_s16_u16(vqsubq_u16(y_vl, y_corr));
+        let y_values: int16x8_t = luma(y_vl);
 
         let (u_low, v_low, u_high, v_high) =
             deinterleave_10_bit_uv::<NV_ORDER, SAMPLING, ENDIANNESS, BYTES_POSITION, BIT_DEPTH>(
@@ -149,8 +158,8 @@ pub(crate) unsafe fn neon_yuv_nv12_p10_to_rgba_row_prof<
         }
     }
 
-    if cx < width as usize {
-        let diff = width as usize - cx;
+    if cx < y_plane.len() {
+        let diff = y_plane.len() - cx;
 
         assert!(diff <= 8);
 
@@ -185,7 +194,7 @@ pub(crate) unsafe fn neon_yuv_nv12_p10_to_rgba_row_prof<
                 uv_corr_q,
             );
 
-        let y_values: int16x8_t = vreinterpretq_s16_u16(vqsubq_u16(y_vl, y_corr));
+        let y_values: int16x8_t = luma(y_vl);
 
         let y_high = vqdmlal_high_laneq_s16::<0>(base_val, y_values, v_weights);
         let y_low = vqdmlal_laneq_s16::<0>(base_val, vget_low_s16(y_values), v_weights);
@@ -228,10 +237,5 @@ pub(crate) unsafe fn neon_yuv_nv12_p10_to_rgba_row_prof<
             bgra.get_unchecked_mut(dst_shift..).as_mut_ptr(),
             diff * channels,
         );
-
-        cx += diff;
-        ux += ux_size;
     }
-
-    ProcessedOffset { cx, ux }
 }
