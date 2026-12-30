@@ -92,7 +92,7 @@ unsafe fn sse_yuv_to_rgba_row_impl<const DESTINATION_CHANNELS: u8, const SAMPLIN
 
     let zeros = _mm_setzero_si128();
 
-    while cx + 16 < width {
+    while cx + 16 <= width {
         let y_values = _mm_subs_epu8(_mm_loadu_si128(y_ptr.add(cx) as *const __m128i), y_corr);
 
         let (u_high_u16, v_high_u16, u_low_u16, v_low_u16);
@@ -175,7 +175,7 @@ unsafe fn sse_yuv_to_rgba_row_impl<const DESTINATION_CHANNELS: u8, const SAMPLIN
         }
     }
 
-    while cx + 8 < width {
+    while cx + 8 <= width {
         let y_values = _mm_subs_epu8(_xx_load_si64(y_ptr.add(cx)), y_corr);
 
         let (u_low_u16, v_low_u16);
@@ -240,5 +240,26 @@ unsafe fn sse_yuv_to_rgba_row_impl<const DESTINATION_CHANNELS: u8, const SAMPLIN
         }
     }
 
+    if cx < width {
+        let diff = width - cx;
+        let count = if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
+            diff
+        } else {
+            diff.div_ceil(2)
+        };
+        crate::yuv_to_rgba::planar_tail::<8, 1>(
+            [&y_plane[cx..width]],
+            &u_plane[uv_x..uv_x + count],
+            &v_plane[uv_x..uv_x + count],
+            [&mut rgba[cx * channels..width * channels]],
+            |[y], u, v, [d]| {
+                sse_yuv_to_rgba_row::<DESTINATION_CHANNELS, SAMPLING>(
+                    range, transform, y, u, v, d, 0, 0, 8,
+                )
+            },
+        );
+        cx = width;
+        uv_x += count;
+    }
     ProcessedOffset { cx, ux: uv_x }
 }

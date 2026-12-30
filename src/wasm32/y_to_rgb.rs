@@ -51,7 +51,7 @@ pub(crate) unsafe fn wasm_y_to_rgb_row<const DESTINATION_CHANNELS: u8>(
 
     const SCALE: u32 = 2;
 
-    while cx + 16 < width {
+    while cx + 16 <= width {
         let y_values = u8x16_sub_sat(
             v128_load(y_plane.get_unchecked(cx..).as_ptr() as *const v128),
             y_corr,

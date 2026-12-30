@@ -128,7 +128,7 @@ unsafe fn avx512_yuv_to_rgba_impl422<const DESTINATION_CHANNELS: u8, const HAS_V
 
     let uv_mask = _mm512_setr_epi64(0, 0, 1, 0, 2, 0, 3, 0);
 
-    while cx + 64 < width {
+    while cx + 64 <= width {
         let y_vl0 = _mm512_loadu_si512(y_ptr.add(cx) as *const _);
 
         let u_values = _mm256_loadu_si256(u_ptr.add(uv_x) as *const __m256i);
@@ -195,5 +195,22 @@ unsafe fn avx512_yuv_to_rgba_impl422<const DESTINATION_CHANNELS: u8, const HAS_V
         uv_x += 32;
     }
 
+    if cx < width {
+        let diff = width - cx;
+        let count = diff.div_ceil(2);
+        crate::yuv_to_rgba::planar_tail::<64, 1>(
+            [&y_plane[cx..width]],
+            &u_plane[uv_x..uv_x + count],
+            &v_plane[uv_x..uv_x + count],
+            [&mut rgba[cx * channels..width * channels]],
+            |[y], u, v, [d]| {
+                avx512_yuv_to_rgba422::<DESTINATION_CHANNELS, HAS_VBMI>(
+                    range, transform, y, u, v, d, 0, 0, 64,
+                )
+            },
+        );
+        cx = width;
+        uv_x += count;
+    }
     ProcessedOffset { cx, ux: uv_x }
 }

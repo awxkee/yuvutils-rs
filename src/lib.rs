@@ -121,6 +121,8 @@ mod rgb_to_ycgco;
 mod rgb_to_ycgco_r;
 mod rgba_to_nv;
 mod rgba_to_yuv;
+#[cfg(test)]
+mod row_tests;
 mod sharpyuv;
 mod shuffle;
 #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), feature = "sse"))]
@@ -175,8 +177,10 @@ pub use yuv_support::{
 };
 
 pub use yuv_nv_p10_to_rgb::{
-    p010_to_bgr, p010_to_bgra, p010_to_rgb, p010_to_rgba, p210_to_bgr, p210_to_bgra, p210_to_rgb,
-    p210_to_rgba, p410_to_bgr, p410_to_bgra, p410_to_rgb, p410_to_rgba,
+    p010_to_bgr, p010_to_bgra, p010_to_rgb, p010_to_rgba, p012_to_bgr, p012_to_bgra, p012_to_rgb,
+    p012_to_rgba, p210_to_bgr, p210_to_bgra, p210_to_rgb, p210_to_rgba, p212_to_bgr, p212_to_bgra,
+    p212_to_rgb, p212_to_rgba, p410_to_bgr, p410_to_bgra, p410_to_rgb, p410_to_rgba, p412_to_bgr,
+    p412_to_bgra, p412_to_rgb, p412_to_rgba,
 };
 
 pub use yuv_nv_p16_to_rgb16::{
@@ -290,12 +294,12 @@ pub use yuv_p10_rgba::{
     i010_be_to_bgr, i010_be_to_bgra, i010_be_to_rgb, i010_be_to_rgba, i012_be_to_bgr,
     i012_be_to_bgra, i012_be_to_rgb, i012_be_to_rgba, i210_be_to_bgr, i210_be_to_bgra,
     i210_be_to_rgb, i210_be_to_rgba, i212_be_to_bgr, i212_be_to_bgra, i212_be_to_rgb,
-    i212_be_to_rgba, i410_be_to_rgba, i412_be_to_rgba,
+    i212_be_to_rgba, i410_be_to_rgb, i410_be_to_rgba, i412_be_to_rgb, i412_be_to_rgba,
 };
 pub use yuv_p10_rgba::{
     i010_to_bgr, i010_to_bgra, i010_to_rgb, i010_to_rgba, i012_to_bgr, i012_to_bgra, i012_to_rgb,
     i012_to_rgba, i210_to_bgr, i210_to_bgra, i210_to_rgb, i210_to_rgba, i212_to_bgr, i212_to_bgra,
-    i212_to_rgb, i212_to_rgba, i410_to_rgba, i412_to_rgb, i412_to_rgba,
+    i212_to_rgb, i212_to_rgba, i410_to_rgb, i410_to_rgba, i412_to_rgb, i412_to_rgba,
 };
 
 pub use rgb_to_ycgco::{
@@ -467,9 +471,12 @@ pub use y_p16_to_rgb16::{
     y016_to_rgb16, y016_to_rgba16,
 };
 pub use y_p16_with_alpha_to_rgb16::{
-    y010_alpha_to_rgba10, y012_alpha_to_rgba12, y014_alpha_to_rgba14, y016_alpha_to_rgba16,
+    y010_alpha_to_rgb10, y010_alpha_to_rgba10, y012_alpha_to_rgb12, y012_alpha_to_rgba12,
+    y014_alpha_to_rgb14, y014_alpha_to_rgba14, y016_alpha_to_rgb16, y016_alpha_to_rgba16,
 };
-pub use y_with_alpha_to_rgb::{yuv400_alpha_to_bgra, yuv400_alpha_to_rgba};
+pub use y_with_alpha_to_rgb::{
+    yuv400_alpha_to_bgr, yuv400_alpha_to_bgra, yuv400_alpha_to_rgb, yuv400_alpha_to_rgba,
+};
 pub use yuv_error::YuvError;
 
 pub use yuv_p16_rgba_alpha::{

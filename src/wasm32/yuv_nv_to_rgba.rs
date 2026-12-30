@@ -73,7 +73,7 @@ pub(crate) unsafe fn wasm_yuv_nv_to_rgba_row<
     let mut cx = start_cx;
     let mut ux = start_ux;
 
-    while cx + 16 < width {
+    while cx + 16 <= width {
         let y_values = u8x16_sub_sat(v128_load(y_ptr.add(cx) as *const v128), y_corr);
 
         let u_high_u16;
@@ -102,8 +102,8 @@ pub(crate) unsafe fn wasm_yuv_nv_to_rgba_row<
                     uv_values = (uv_values.1, uv_values.0);
                 }
                 u_high_u16 = u16x8_extend_high_u8x16(uv_values.0);
-                v_high_u16 = u16x8_extend_high_u8x16(uv_values.0);
-                u_low_u16 = u16x8_extend_low_u8x16(uv_values.1);
+                v_high_u16 = u16x8_extend_high_u8x16(uv_values.1);
+                u_low_u16 = u16x8_extend_low_u8x16(uv_values.0);
                 v_low_u16 = u16x8_extend_low_u8x16(uv_values.1);
             }
         }
@@ -168,5 +168,23 @@ pub(crate) unsafe fn wasm_yuv_nv_to_rgba_row<
         }
     }
 
+    if cx < width {
+        use crate::internals::padded_block;
+        let diff = width - cx;
+        let count = if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
+            diff * 2
+        } else {
+            diff.div_ceil(2) * 2
+        };
+        let uv = padded_block::<32, _>(&uv_plane[ux..ux + count]);
+        let y = padded_block::<16, _>(&y_plane[cx..width]);
+        let mut d = [0; 16 * 4];
+        wasm_yuv_nv_to_rgba_row::<UV_ORDER, DESTINATION_CHANNELS, YUV_CHROMA_SAMPLING>(
+            range, transform, &y, &uv, &mut d, 0, 0, 16,
+        );
+        rgba[cx * channels..width * channels].copy_from_slice(&d[..diff * channels]);
+        ux += count;
+        cx = width;
+    }
     ProcessedOffset { cx, ux }
 }

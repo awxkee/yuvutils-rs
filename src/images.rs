@@ -296,6 +296,15 @@ impl<T> YuvGrayAlphaImage<'_, T>
 where
     T: Copy + Debug,
 {
+    pub(crate) fn luma(&self) -> YuvGrayImage<'_, T> {
+        YuvGrayImage {
+            y_plane: self.y_plane,
+            y_stride: self.y_stride,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
     pub fn check_constraints(&self) -> Result<(), YuvError> {
         check_y8_channel(self.y_plane, self.y_stride, self.width, self.height)?;
         check_y8_channel(self.a_plane, self.a_stride, self.width, self.height)?;
@@ -343,6 +352,20 @@ where
             subsampling,
         )?;
         Ok(())
+    }
+
+    /// Whether reading the planes as one row preserves chroma alignment.
+    /// An odd-width 4:2:2 row ends with a partially used chroma pair.
+    pub(crate) fn has_contiguous_rows(&self, sampling: YuvChromaSubsampling) -> bool {
+        self.y_stride == self.width
+            && self.u_stride == self.v_stride
+            && match sampling {
+                YuvChromaSubsampling::Yuv444 => self.u_stride == self.width,
+                YuvChromaSubsampling::Yuv422 => {
+                    self.width % 2 == 0 && self.u_stride == self.width / 2
+                }
+                YuvChromaSubsampling::Yuv420 => false,
+            }
     }
 
     /// Splits mutable self into valid-sized projections for Y, U, and V planes.

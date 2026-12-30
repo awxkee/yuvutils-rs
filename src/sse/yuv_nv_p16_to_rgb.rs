@@ -32,7 +32,6 @@ use std::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-use crate::internals::ProcessedOffset;
 use crate::sse::{
     _mm_deinterleave_x2_epi16, _mm_from_msb_epi16, _mm_store_interleave_rgb16_for_yuv,
 };
@@ -41,6 +40,7 @@ use crate::yuv_support::{
     YuvNVOrder, YuvSourceChannels,
 };
 
+#[target_feature(enable = "sse4.1")]
 pub(crate) unsafe fn sse_yuv_nv_p16_to_rgba_row<
     const DESTINATION_CHANNELS: u8,
     const NV_ORDER: u8,
@@ -53,46 +53,9 @@ pub(crate) unsafe fn sse_yuv_nv_p16_to_rgba_row<
     y_ld_ptr: &[u16],
     uv_ld_ptr: &[u16],
     bgra: &mut [u16],
-    width: u32,
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
-    start_cx: usize,
-    start_ux: usize,
-) -> ProcessedOffset {
-    unsafe {
-        sse_yuv_nv_p16_to_rgba_row_impl::<
-            DESTINATION_CHANNELS,
-            NV_ORDER,
-            SAMPLING,
-            ENDIANNESS,
-            BYTES_POSITION,
-            BIT_DEPTH,
-            PRECISION,
-        >(
-            y_ld_ptr, uv_ld_ptr, bgra, width, range, transform, start_cx, start_ux,
-        )
-    }
-}
-
-#[target_feature(enable = "sse4.1")]
-unsafe fn sse_yuv_nv_p16_to_rgba_row_impl<
-    const DESTINATION_CHANNELS: u8,
-    const NV_ORDER: u8,
-    const SAMPLING: u8,
-    const ENDIANNESS: u8,
-    const BYTES_POSITION: u8,
-    const BIT_DEPTH: usize,
-    const PRECISION: i32,
->(
-    y_ld_ptr: &[u16],
-    uv_ld_ptr: &[u16],
-    bgra: &mut [u16],
-    width: u32,
-    range: &YuvChromaRange,
-    transform: &CbCrInverseTransform<i32>,
-    start_cx: usize,
-    start_ux: usize,
-) -> ProcessedOffset {
+) {
     let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
     let channels = destination_channels.get_channels_count();
     let uv_order: YuvNVOrder = NV_ORDER.into();
@@ -108,8 +71,6 @@ unsafe fn sse_yuv_nv_p16_to_rgba_row_impl<
     let bias_y = range.bias_y as i32;
     let bias_uv = range.bias_uv as i32;
 
-    let dst_ptr = bgra;
-
     let v_max_colors = _mm_set1_epi16((1i16 << BIT_DEPTH as i16) - 1);
 
     let y_corr = _mm_set1_epi16(bias_y as i16);
@@ -123,15 +84,15 @@ unsafe fn sse_yuv_nv_p16_to_rgba_row_impl<
     let v_g_coeff_2 = _mm_set1_epi16(-(g_coef_2 as i16));
     let rounding_const = _mm_set1_epi32(1 << (PRECISION - 1));
 
-    let mut cx = start_cx;
-    let mut ux = start_ux;
+    let mut cx = 0;
+    let mut ux = 0;
 
     #[cfg(feature = "big_endian")]
     let big_endian_shuffle_flag =
         _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
 
-    while cx + 8 < width as usize {
-        let dst_ptr = dst_ptr.get_unchecked_mut(cx * channels..);
+    while cx + 8 <= y_ld_ptr.len() {
+        let dst_ptr = bgra.get_unchecked_mut(cx * channels..);
 
         let mut y_vl = _mm_loadu_si128(y_ld_ptr.get_unchecked(cx..).as_ptr() as *const __m128i);
         #[cfg(feature = "big_endian")]
@@ -141,7 +102,7 @@ unsafe fn sse_yuv_nv_p16_to_rgba_row_impl<
         if bytes_position == YuvBytesPacking::MostSignificantBytes {
             y_vl = _mm_from_msb_epi16::<BIT_DEPTH>(y_vl);
         }
-        let y_values = _mm_subs_epu16(y_vl, y_corr);
+        let y_values = _mm_sub_epi16(y_vl, y_corr);
 
         let (u_high, v_high, u_low, v_low) = match chroma_subsampling {
             YuvChromaSubsampling::Yuv420 | YuvChromaSubsampling::Yuv422 => {
@@ -172,8 +133,10 @@ unsafe fn sse_yuv_nv_p16_to_rgba_row_impl<
                 let u_values_c = _mm_sub_epi16(u_vl, uv_corr);
                 let v_values_c = _mm_sub_epi16(v_vl, uv_corr);
 
-                let u_values_32 = _mm_unpacklo_epi32(u_values_c, _mm_setzero_si128());
-                let v_values_32 = _mm_unpacklo_epi32(v_values_c, _mm_setzero_si128());
+                // PMADDWD consumes two words per result. Pair each chroma
+                // sample with zero before duplicating the 32-bit lanes.
+                let u_values_32 = _mm_unpacklo_epi16(u_values_c, zeros);
+                let v_values_32 = _mm_unpacklo_epi16(v_values_c, zeros);
 
                 (
                     _mm_unpackhi_epi32(u_values_32, u_values_32),
@@ -211,8 +174,8 @@ unsafe fn sse_yuv_nv_p16_to_rgba_row_impl<
                 (
                     _mm_unpackhi_epi16(u_values_c, zeros),
                     _mm_unpackhi_epi16(v_values_c, zeros),
-                    _mm_unpacklo_epi32(u_values_c, _mm_setzero_si128()),
-                    _mm_unpacklo_epi32(v_values_c, _mm_setzero_si128()),
+                    _mm_unpacklo_epi16(u_values_c, zeros),
+                    _mm_unpacklo_epi16(v_values_c, zeros),
                 )
             }
         };
@@ -276,5 +239,22 @@ unsafe fn sse_yuv_nv_p16_to_rgba_row_impl<
         }
     }
 
-    ProcessedOffset { cx, ux }
+    if cx < y_ld_ptr.len() {
+        crate::yuv_nv_p16_to_rgb16::p_tail::<8, _>(
+            sse_yuv_nv_p16_to_rgba_row::<
+                DESTINATION_CHANNELS,
+                NV_ORDER,
+                SAMPLING,
+                ENDIANNESS,
+                BYTES_POSITION,
+                BIT_DEPTH,
+                PRECISION,
+            >,
+            &y_ld_ptr[cx..],
+            &uv_ld_ptr[ux..],
+            &mut bgra[cx * channels..],
+            range,
+            transform,
+        );
+    }
 }

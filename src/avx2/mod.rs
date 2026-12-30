@@ -63,13 +63,11 @@ mod rgba_to_yuv_fast;
 mod rgba_to_yuv_fast420;
 mod shuffle;
 mod y_to_rgba;
-mod y_to_rgba_alpha;
 mod yuv16_to_rgba16_bilinear;
+mod yuv_nv_p10_to_rgb;
 mod yuv_nv_to_rgba;
-mod yuv_nv_to_rgba420;
 #[cfg(feature = "professional_mode")]
 mod yuv_nv_to_rgba420_prof;
-mod yuv_nv_to_rgba422;
 #[cfg(feature = "fast_mode")]
 mod yuv_nv_to_rgba_fast;
 #[cfg(feature = "fast_mode")]
@@ -77,7 +75,6 @@ mod yuv_nv_to_rgba_fast420;
 #[cfg(feature = "professional_mode")]
 mod yuv_nv_to_rgba_prof;
 mod yuv_p16_to_rgb16;
-mod yuv_p16_to_rgb16_420;
 mod yuv_p16_to_rgb16_alpha;
 mod yuv_p16_to_rgb8;
 mod yuv_p16_to_rgb8_alpha;
@@ -86,8 +83,6 @@ mod yuv_p16_to_rgb_d16_420;
 #[cfg(feature = "nightly_f16")]
 mod yuv_p16_to_rgb_f16;
 mod yuv_to_rgba;
-mod yuv_to_rgba420;
-mod yuv_to_rgba422;
 mod yuv_to_rgba_alpha;
 mod yuv_to_rgba_bilinear;
 mod yuv_to_yuv2;
@@ -131,34 +126,29 @@ pub(crate) use rgba_to_yuv_fast::avx2_rgba_to_yuv_dot_rgba;
 #[cfg(feature = "fast_mode")]
 pub(crate) use rgba_to_yuv_fast420::avx2_rgba_to_yuv_dot_rgba420;
 pub(crate) use shuffle::{ShuffleConverterAvx2, ShuffleQTableConverterAvx2};
-pub(crate) use y_to_rgba::avx2_y_to_rgba_row;
-pub(crate) use y_to_rgba_alpha::avx2_y_to_rgba_alpha_row;
+pub(crate) use y_to_rgba::{avx2_y_to_rgba16_row, avx2_y_to_rgba_row};
 pub(crate) use yuv16_to_rgba16_bilinear::{
     avx_planar16_bilinear_1_row_rgba, avx_planar16_bilinear_2_rows_rgba,
 };
-pub(crate) use yuv_nv_to_rgba::avx2_yuv_nv_to_rgba_row;
-pub(crate) use yuv_nv_to_rgba420::avx2_yuv_nv_to_rgba_row420;
+pub(crate) use yuv_nv_p10_to_rgb::{avx2_p10_to_rgb10, avx2_p10_to_rgb8};
+pub(crate) use yuv_nv_to_rgba::{avx2_yuv_nv_to_rgba_row, avx2_yuv_nv_to_rgba_row420};
 #[cfg(feature = "professional_mode")]
 pub(crate) use yuv_nv_to_rgba420_prof::avx2_yuv_nv_to_rgba_row420_prof;
-pub(crate) use yuv_nv_to_rgba422::avx2_yuv_nv_to_rgba_row422;
 #[cfg(feature = "fast_mode")]
 pub(crate) use yuv_nv_to_rgba_fast::avx_yuv_nv_to_rgba_fast;
 #[cfg(feature = "fast_mode")]
 pub(crate) use yuv_nv_to_rgba_fast420::avx_yuv_nv_to_rgba_fast420;
 #[cfg(feature = "professional_mode")]
 pub(crate) use yuv_nv_to_rgba_prof::avx2_yuv_nv_to_rgba_row_prof;
-pub(crate) use yuv_p16_to_rgb16::avx_yuv_p16_to_rgba_row;
-pub(crate) use yuv_p16_to_rgb16_420::avx_yuv_p16_to_rgba_row420;
+pub(crate) use yuv_p16_to_rgb16::{avx_yuv_p16_to_rgba_row, avx_yuv_p16_to_rgba_row420};
 pub(crate) use yuv_p16_to_rgb16_alpha::avx_yuv_p16_to_rgba_alpha_row;
-pub(crate) use yuv_p16_to_rgb8::avx_yuv_p16_to_rgba8_row;
+pub(crate) use yuv_p16_to_rgb8::{avx_yuv_p16_to_rgba8_420, avx_yuv_p16_to_rgba8_row};
 pub(crate) use yuv_p16_to_rgb8_alpha::avx_yuv_p16_to_rgba8_alpha_row;
 pub(crate) use yuv_p16_to_rgb_d16::avx_yuv_p16_to_rgba_d16_row;
 pub(crate) use yuv_p16_to_rgb_d16_420::avx_yuv_p16_to_rgba_d16_row420;
 #[cfg(feature = "nightly_f16")]
 pub(crate) use yuv_p16_to_rgb_f16::avx_yuv_p16_to_rgba_f16_row;
-pub(crate) use yuv_to_rgba::avx2_yuv_to_rgba_row;
-pub(crate) use yuv_to_rgba420::avx2_yuv_to_rgba_row420;
-pub(crate) use yuv_to_rgba422::avx2_yuv_to_rgba_row422;
+pub(crate) use yuv_to_rgba::{avx2_yuv_to_rgba_row, avx2_yuv_to_rgba_row420};
 pub(crate) use yuv_to_rgba_alpha::avx2_yuv_to_rgba_alpha;
 pub(crate) use yuv_to_rgba_bilinear::{
     avx_bilinear_interpolate_1_row_rgba, avx_bilinear_interpolate_2_rows_rgba,

@@ -57,6 +57,22 @@ impl<T> CbCrInverseTransform<T> {
     }
 }
 
+impl CbCrInverseTransform<i32> {
+    /// Packed SIMD coefficients use signed words. Green uses the negated coefficients.
+    #[inline]
+    pub(crate) fn fits_signed_words(&self) -> bool {
+        [
+            self.y_coef,
+            self.cr_coef,
+            self.cb_coef,
+            self.g_coeff_1,
+            self.g_coeff_2,
+        ]
+        .iter()
+        .all(|&v| (-32767..=32767).contains(&v))
+    }
+}
+
 impl CbCrInverseTransform<f32> {
     /// Integral transformation adds an error not less than 1%
     pub fn to_integers(self, precision: u32) -> CbCrInverseTransform<i32> {

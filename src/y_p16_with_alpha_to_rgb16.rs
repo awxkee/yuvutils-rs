@@ -26,139 +26,29 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+use crate::y_p16_to_rgb16::handler16;
+use crate::y_to_rgb::gray_to_rgb;
 use crate::yuv_support::*;
 use crate::{YuvError, YuvGrayAlphaImage};
-use num_traits::AsPrimitive;
-#[cfg(feature = "rayon")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-#[cfg(feature = "rayon")]
-use rayon::prelude::{ParallelSlice, ParallelSliceMut};
-use std::ops::Sub;
-
-// Chroma subsampling always assumed as 400
-fn yuv400_p16_with_alpha_to_rgbx<
-    J: Copy + AsPrimitive<i32> + 'static + Sub<Output = J> + Send + Sync,
-    const DESTINATION_CHANNELS: u8,
-    const ENDIANNESS: u8,
-    const BYTES_POSITION: u8,
->(
-    image: &YuvGrayAlphaImage<u16>,
-    rgba16: &mut [u16],
-    rgba_stride: u32,
-    bit_depth: u32,
-    range: YuvRange,
-    matrix: YuvStandardMatrix,
-) -> Result<(), YuvError>
-where
-    u32: AsPrimitive<J>,
-    u16: AsPrimitive<J>,
-{
-    let cn: YuvSourceChannels = DESTINATION_CHANNELS.into();
-    let max_colors = (1 << bit_depth) - 1;
-
-    let channels = cn.get_channels_count();
-
-    image.check_constraints()?;
-
-    assert!(
-        cn.has_alpha(),
-        "YUV400 with alpha cannot be called on target image without alpha"
-    );
-    assert_eq!(
-        channels, 4,
-        "YUV400 with alpha cannot be called on target image without alpha"
-    );
-
-    let chroma_range = get_yuv_range(bit_depth, range);
-    let kr_kb = matrix.get_kr_kb();
-
-    const PRECISION: i32 = 13;
-    const ROUNDING_CONST: i32 = (1 << (PRECISION - 1)) - 1;
-    let inverse_transform =
-        search_inverse_transform(PRECISION, bit_depth, range, matrix, chroma_range, kr_kb);
-    let y_coef = inverse_transform.y_coef;
-
-    let bias_y = chroma_range.bias_y.as_();
-
-    let iter;
-    let y_iter;
-    let a_iter;
-    #[cfg(feature = "rayon")]
-    {
-        iter = rgba16.par_chunks_exact_mut(rgba_stride as usize);
-        y_iter = image.y_plane.par_chunks_exact(image.y_stride as usize);
-        a_iter = image.a_plane.par_chunks_exact(image.a_stride as usize);
-    }
-    #[cfg(not(feature = "rayon"))]
-    {
-        iter = rgba16.chunks_exact_mut(rgba_stride as usize);
-        y_iter = image.y_plane.chunks_exact(image.y_stride as usize);
-        a_iter = image.a_plane.chunks_exact(image.a_stride as usize);
-    }
-
-    match range {
-        YuvRange::Limited => {
-            iter.zip(y_iter)
-                .zip(a_iter)
-                .for_each(|((rgba16, y_plane16), a_plane16)| {
-                    let y_plane16 = &y_plane16[..image.width as usize];
-                    for ((&y_src, &a_src), rgba) in y_plane16
-                        .iter()
-                        .zip(a_plane16)
-                        .zip(rgba16.chunks_exact_mut(channels))
-                    {
-                        let r = (((y_src.as_() - bias_y).as_() * y_coef + ROUNDING_CONST)
-                            >> PRECISION)
-                            .min(max_colors)
-                            .max(0);
-                        rgba[cn.get_r_channel_offset()] = r as u16;
-                        rgba[cn.get_g_channel_offset()] = r as u16;
-                        rgba[cn.get_b_channel_offset()] = r as u16;
-                        rgba[cn.get_a_channel_offset()] = a_src;
-                    }
-                });
-        }
-        YuvRange::Full => {
-            iter.zip(y_iter)
-                .zip(a_iter)
-                .for_each(|((rgba16, y_plane16), a_plane16)| {
-                    let y_plane16 = &y_plane16[..image.width as usize];
-                    for ((&y_src, &a_src), rgba) in y_plane16
-                        .iter()
-                        .zip(a_plane16)
-                        .zip(rgba16.chunks_exact_mut(channels))
-                    {
-                        let r = y_src;
-                        rgba[cn.get_r_channel_offset()] = r;
-                        rgba[cn.get_g_channel_offset()] = r;
-                        rgba[cn.get_b_channel_offset()] = r;
-                        rgba[cn.get_a_channel_offset()] = a_src;
-                    }
-                });
-        }
-    }
-    Ok(())
-}
 
 macro_rules! d_cnv {
-    ($method: ident, $px_fmt: expr, $yuv_name: expr, $rgb_name: expr, $bit_depth: expr, $intd: ident) => {
+    ($method: ident, $px_fmt: expr, $yuv_name: expr, $rgb_name: expr, $bit_depth: expr) => {
         #[doc = concat!("Convert ", $yuv_name," format to ", $rgb_name, " ", stringify!($bit_depth),"-bit format.
 
-This function takes ", $yuv_name," format data with ", $rgb_name, " ", stringify!($bit_depth),"-bit precision,
-and converts it to ", $rgb_name, " ", stringify!($bit_depth),"-bit per channel precision.
+This function takes ", $yuv_name," format data with ", stringify!($bit_depth),"-bit precision,
+and converts it to ", $rgb_name, " ", stringify!($bit_depth),"-bit per channel precision. RGBA preserves alpha. RGB discards alpha without compositing.
 
 # Arguments
 
 * `gray_image` - Source ", $yuv_name, " gray image.
-* `rgb_data` - A mutable slice to store the converted ", $rgb_name, stringify!($bit_depth)," data.
-* `rgb_stride` - Elements per row.
+* `dst` - A mutable slice to store the converted ", $rgb_name, stringify!($bit_depth)," data.
+* `dst_stride` - Elements per row.
 * `range` - The YUV range (limited or full).
 * `matrix` - The YUV standard matrix (BT.601 or BT.709 or BT.2020 or other).
 
-# Panics
+# Errors
 
-This function panics if the lengths of the planes or the input RGB data are not valid based
-on the specified width, height, and strides, or if invalid YUV range or matrix is provided.")]
+Returns an error for invalid dimensions, strides or buffer lengths.")]
         pub fn $method(
             gray_image: &YuvGrayAlphaImage<u16>,
             dst: &mut [u16],
@@ -166,12 +56,17 @@ on the specified width, height, and strides, or if invalid YUV range or matrix i
             range: YuvRange,
             matrix: YuvStandardMatrix,
         ) -> Result<(), YuvError> {
-            yuv400_p16_with_alpha_to_rgbx::<
-                $intd,
-                { $px_fmt as u8 },
-                { YuvEndianness::LittleEndian as u8 },
-                { YuvBytesPacking::LeastSignificantBytes as u8 },
-            >(gray_image, dst, dst_stride, $bit_depth, range, matrix)
+            const CN: u8 = $px_fmt as u8;
+            const ALPHA: bool = matches!($px_fmt, YuvSourceChannels::Rgba);
+            gray_to_rgb::<_, CN, $bit_depth, ALPHA>(
+                &gray_image.luma(),
+                Some((gray_image.a_plane, gray_image.a_stride)),
+                dst,
+                dst_stride,
+                range,
+                matrix,
+                handler16::<CN, $bit_depth, ALPHA>(range),
+            )
         }
     };
 }
@@ -181,30 +76,54 @@ d_cnv!(
     YuvSourceChannels::Rgba,
     "Y010A",
     "RGBA",
-    10,
-    i16
+    10
 );
 d_cnv!(
     y012_alpha_to_rgba12,
     YuvSourceChannels::Rgba,
     "Y012A",
     "RGBA",
-    12,
-    i16
+    12
 );
 d_cnv!(
     y014_alpha_to_rgba14,
     YuvSourceChannels::Rgba,
     "Y014A",
     "RGBA",
-    14,
-    i16
+    14
 );
 d_cnv!(
     y016_alpha_to_rgba16,
     YuvSourceChannels::Rgba,
     "Y016A",
     "RGBA",
-    16,
-    i32
+    16
+);
+d_cnv!(
+    y010_alpha_to_rgb10,
+    YuvSourceChannels::Rgb,
+    "Y010A",
+    "RGB",
+    10
+);
+d_cnv!(
+    y012_alpha_to_rgb12,
+    YuvSourceChannels::Rgb,
+    "Y012A",
+    "RGB",
+    12
+);
+d_cnv!(
+    y014_alpha_to_rgb14,
+    YuvSourceChannels::Rgb,
+    "Y014A",
+    "RGB",
+    14
+);
+d_cnv!(
+    y016_alpha_to_rgb16,
+    YuvSourceChannels::Rgb,
+    "Y016A",
+    "RGB",
+    16
 );

@@ -28,21 +28,22 @@
  */
 use criterion::{criterion_group, criterion_main, Criterion};
 use image::{GenericImageView, ImageReader};
-use std::alloc::Layout;
 use std::hint::black_box;
 use yuv::{
     gbr_to_rgba, icgc_ro210_to_rgba, icgc_ro410_to_rgba, rdp_rgba_to_yuv444, rgb_to_gbr,
     rgb_to_icgc_ro410, rgb_to_yuv400, rgb_to_yuv420, rgb_to_yuv422, rgb_to_yuv444, rgb_to_yuv_nv12,
-    rgb_to_yuv_nv16, rgba_to_icgc_ro210, rgba_to_icgc_ro410, rgba_to_yuv420, rgba_to_yuv422,
-    rgba_to_yuv444, rgba_to_yuv_nv12, vyua_to_rgba, ycgco420_to_rgba, ycgco444_to_rgba,
-    yuv400_to_rgba, yuv420_to_rgb, yuv420_to_rgba, yuv420_to_rgba_bilinear, yuv422_to_rgba,
-    yuv422_to_rgba_bilinear, yuv444_to_rgba, yuv_nv12_to_rgb, yuv_nv12_to_rgba, yuv_nv16_to_rgb,
-    YuvBiPlanarImageMut, YuvChromaSubsampling, YuvConversionMode, YuvGrayImageMut, YuvPackedImage,
-    YuvPlanarImage, YuvPlanarImageMut, YuvRange, YuvStandardMatrix,
+    rgb_to_yuv_nv16, rgb_to_yuv_nv24, rgba_to_icgc_ro210, rgba_to_icgc_ro410, rgba_to_yuv420,
+    rgba_to_yuv422, rgba_to_yuv444, rgba_to_yuv_nv12, vyua_to_rgba, ycgco420_to_rgba,
+    ycgco422_to_rgba, ycgco444_to_rgba, yuv400_to_rgba, yuv420_to_rgb, yuv420_to_rgba,
+    yuv420_to_rgba_bilinear, yuv422_to_rgb, yuv422_to_rgba, yuv422_to_rgba_bilinear, yuv444_to_rgb,
+    yuv444_to_rgba, yuv_nv12_to_rgb, yuv_nv12_to_rgba, yuv_nv16_to_rgb, yuv_nv16_to_rgba,
+    yuv_nv24_to_rgb, yuv_nv24_to_rgba, YuvBiPlanarImage, YuvBiPlanarImageMut, YuvChromaSubsampling,
+    YuvConversionMode, YuvGrayImageMut, YuvPackedImage, YuvPlanarImage, YuvPlanarImageMut,
+    YuvRange, YuvStandardMatrix,
 };
 use yuv_sys::{
-    rs_ABGRToI420, rs_ABGRToJ422, rs_ABGRToNV21, rs_I400ToARGB, rs_I420ToABGR, rs_I420ToRGB24,
-    rs_I422ToABGR, rs_I444ToABGR, rs_NV21ToABGR, rs_RGB24ToI420,
+    rs_ABGRToI420, rs_ABGRToJ422, rs_ABGRToNV21, rs_I400ToARGB, rs_I420ToABGR, rs_I420ToRAW,
+    rs_I422ToABGR, rs_I444ToABGR, rs_NV12ToRAW, rs_RAWToI420,
 };
 
 pub fn criterion_benchmark(c: &mut Criterion) {
@@ -113,6 +114,19 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         YuvConversionMode::Balanced,
     )
     .unwrap();
+
+    let mut bi_planar_image444 =
+        YuvBiPlanarImageMut::<u8>::alloc(dimensions.0, dimensions.1, YuvChromaSubsampling::Yuv444);
+    rgb_to_yuv_nv24(
+        &mut bi_planar_image444,
+        src_bytes,
+        stride as u32,
+        YuvRange::Limited,
+        YuvStandardMatrix::Bt601,
+        YuvConversionMode::Balanced,
+    )
+    .unwrap();
+    let fixed_bi_planar444 = bi_planar_image444.to_fixed();
 
     let fixed_bi_planar = bi_planar_image.to_fixed();
 
@@ -230,6 +244,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
+    */
     c.bench_function("yuvutils RGB -> YUV 4:2:0 Fast", |b| {
         let mut test_planar = YuvPlanarImageMut::<u8>::alloc(
             dimensions.0,
@@ -287,41 +302,26 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("libyuv RGB -> YUV 4:2:0", |b| unsafe {
-        let layout_rgb =
-            Layout::from_size_align(dimensions.0 as usize * dimensions.1 as usize * 3, 16).unwrap();
-        let layout_y =
-            Layout::from_size_align(dimensions.0 as usize * dimensions.1 as usize, 16).unwrap();
-        let layout_uv = Layout::from_size_align(
-            (dimensions.0 as usize + 1) / 2 * (dimensions.1 as usize + 1) / 2,
-            16,
-        )
-        .unwrap();
-        let target_y = std::alloc::alloc(layout_y);
-        let target_u = std::alloc::alloc(layout_uv);
-        let target_v = std::alloc::alloc(layout_uv);
-        let source_rgb = std::alloc::alloc(layout_rgb);
-        for (x, src) in src_bytes.iter().enumerate() {
-            *source_rgb.add(x) = *src;
-        }
-        b.iter(|| {
-            rs_RGB24ToI420(
-                source_rgb,
+    c.bench_function("libyuv RGB -> YUV 4:2:0", |b| {
+        let mut dst = YuvPlanarImageMut::<u8>::alloc(
+            dimensions.0,
+            dimensions.1,
+            YuvChromaSubsampling::Yuv420,
+        );
+        b.iter(|| unsafe {
+            rs_RAWToI420(
+                src_bytes.as_ptr(),
                 stride as i32,
-                target_y,
-                dimensions.0 as i32,
-                target_u,
-                (dimensions.0 as i32 + 1) / 2,
-                target_v,
-                (dimensions.0 as i32 + 1) / 2,
-                dimensions.0 as i32,
-                dimensions.1 as i32,
+                dst.y_plane.borrow_mut().as_mut_ptr(),
+                dst.y_stride as i32,
+                dst.u_plane.borrow_mut().as_mut_ptr(),
+                dst.u_stride as i32,
+                dst.v_plane.borrow_mut().as_mut_ptr(),
+                dst.v_stride as i32,
+                dst.width as i32,
+                dst.height as i32,
             );
         });
-        std::alloc::dealloc(target_y, layout_y);
-        std::alloc::dealloc(target_u, layout_uv);
-        std::alloc::dealloc(target_v, layout_uv);
-        std::alloc::dealloc(source_rgb, layout_rgb);
     });
 
     c.bench_function("yuvutils RGBA -> YUV 4:2:0 Fast", |b| {
@@ -341,7 +341,7 @@ pub fn criterion_benchmark(c: &mut Criterion) {
             )
             .unwrap();
         })
-    });*/
+    });
 
     c.bench_function("yuvutils RGBA -> YUV 4:2:0 Balanced", |b| {
         let mut test_planar = YuvPlanarImageMut::<u8>::alloc(
@@ -381,41 +381,26 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("libyuv RGBA -> YUV 4:2:0", |b| unsafe {
-        let layout_rgba =
-            Layout::from_size_align(dimensions.0 as usize * dimensions.1 as usize * 4, 16).unwrap();
-        let layout_y =
-            Layout::from_size_align(dimensions.0 as usize * dimensions.1 as usize, 16).unwrap();
-        let layout_uv = Layout::from_size_align(
-            (dimensions.0 as usize + 1) / 2 * (dimensions.1 as usize + 1) / 2,
-            16,
-        )
-        .unwrap();
-        let target_y = std::alloc::alloc(layout_y);
-        let target_u = std::alloc::alloc(layout_uv);
-        let target_v = std::alloc::alloc(layout_uv);
-        let source_rgb = std::alloc::alloc(layout_rgba);
-        for (x, src) in src_bytes.iter().enumerate() {
-            *source_rgb.add(x) = *src;
-        }
-        b.iter(|| {
+    c.bench_function("libyuv RGBA -> YUV 4:2:0", |b| {
+        let mut dst = YuvPlanarImageMut::<u8>::alloc(
+            dimensions.0,
+            dimensions.1,
+            YuvChromaSubsampling::Yuv420,
+        );
+        b.iter(|| unsafe {
             rs_ABGRToI420(
-                source_rgb,
-                dimensions.0 as i32 * 4i32,
-                target_y,
-                dimensions.0 as i32,
-                target_u,
-                (dimensions.0 as i32 + 1) / 2,
-                target_v,
-                (dimensions.0 as i32 + 1) / 2,
-                dimensions.0 as i32,
-                dimensions.1 as i32,
+                rgba_image.as_ptr(),
+                dimensions.0 as i32 * 4,
+                dst.y_plane.borrow_mut().as_mut_ptr(),
+                dst.y_stride as i32,
+                dst.u_plane.borrow_mut().as_mut_ptr(),
+                dst.u_stride as i32,
+                dst.v_plane.borrow_mut().as_mut_ptr(),
+                dst.v_stride as i32,
+                dst.width as i32,
+                dst.height as i32,
             );
         });
-        std::alloc::dealloc(target_y, layout_y);
-        std::alloc::dealloc(target_u, layout_uv);
-        std::alloc::dealloc(target_v, layout_uv);
-        std::alloc::dealloc(source_rgb, layout_rgba);
     });
 
     c.bench_function("yuvutils RGBA -> YUV 4:2:2 Fast", |b| {
@@ -681,21 +666,6 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("yuvutils YUV NV12 -> RGB Balanced", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 3 * dimensions.1 as usize];
-        b.iter(|| {
-            yuv_nv12_to_rgb(
-                &fixed_bi_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 3u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-                YuvConversionMode::Balanced,
-            )
-            .unwrap();
-        })
-    });
-
     c.bench_function("yuvutils YUV NV12 -> RGB Professional", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 3 * dimensions.1 as usize];
         b.iter(|| {
@@ -726,55 +696,73 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("yuvutils YUV NV12 -> RGBA Balanced", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            yuv_nv12_to_rgba(
-                &fixed_bi_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-                YuvConversionMode::Balanced,
-            )
-            .unwrap();
-        })
-    });
+    type ConvertNv = fn(
+        &YuvBiPlanarImage<u8>,
+        &mut [u8],
+        u32,
+        YuvRange,
+        YuvStandardMatrix,
+        YuvConversionMode,
+    ) -> Result<(), yuv::YuvError>;
+    let bi_planar: [(_, _, ConvertNv, ConvertNv); 3] = [
+        ("NV12", &fixed_bi_planar, yuv_nv12_to_rgb, yuv_nv12_to_rgba),
+        (
+            "NV16",
+            &fixed_bi_planar422,
+            yuv_nv16_to_rgb,
+            yuv_nv16_to_rgba,
+        ),
+        (
+            "NV24",
+            &fixed_bi_planar444,
+            yuv_nv24_to_rgb,
+            yuv_nv24_to_rgba,
+        ),
+    ];
+    for (sampling, image, rgb, rgba) in bi_planar {
+        for (format, channels, convert) in [("RGB", 3, rgb), ("RGBA", 4, rgba)] {
+            let stride = image.width * channels;
+            let mut dst = vec![0; stride as usize * image.height as usize];
+            for (range, suffix) in [(YuvRange::Limited, ""), (YuvRange::Full, " Full")] {
+                let name = format!("yuvutils YUV {sampling}{suffix} -> {format} Balanced");
+                c.bench_function(name, |b| {
+                    b.iter(|| {
+                        convert(
+                            black_box(image),
+                            black_box(&mut dst),
+                            stride,
+                            range,
+                            YuvStandardMatrix::Bt601,
+                            YuvConversionMode::Balanced,
+                        )
+                        .unwrap();
+                    });
+                });
+            }
+        }
+    }
 
+    // libyuv calls three-byte RGB in memory RAW and three-byte BGR RGB24.
     c.bench_function("libyuv YUV NV12 -> RGB", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
+        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 3 * dimensions.1 as usize];
         b.iter(|| unsafe {
-            rs_NV21ToABGR(
+            rs_NV12ToRAW(
                 fixed_bi_planar.y_plane.as_ptr(),
                 fixed_bi_planar.y_stride as i32,
                 fixed_bi_planar.uv_plane.as_ptr(),
                 fixed_bi_planar.uv_stride as i32,
                 rgb_bytes.as_mut_ptr(),
-                dimensions.0 as i32 * 4,
+                dimensions.0 as i32 * 3,
                 fixed_bi_planar.width as i32,
                 fixed_bi_planar.height as i32,
             );
         })
     });
 
-    c.bench_function("yuvutils YUV 4:2:0 -> RGB", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 3 * dimensions.1 as usize];
-        b.iter(|| {
-            yuv420_to_rgb(
-                &fixed_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 3u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
-
-    c.bench_function("libyuv YUV 4:2:0 -> BGR24", |b| {
+    c.bench_function("libyuv YUV 4:2:0 -> RGB", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 3 * dimensions.1 as usize];
         b.iter(|| unsafe {
-            rs_I420ToRGB24(
+            rs_I420ToRAW(
                 fixed_planar.y_plane.as_ptr(),
                 fixed_planar.y_stride as i32,
                 fixed_planar.u_plane.as_ptr(),
@@ -810,20 +798,6 @@ pub fn criterion_benchmark(c: &mut Criterion) {
                 &mut rgb_bytes,
                 dimensions.0 * 4u32,
                 YuvRange::Limited,
-            )
-            .unwrap();
-        })
-    });
-
-    c.bench_function("yuvutils YUV 4:2:0 -> RGBA", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            yuv420_to_rgba(
-                &fixed_planar,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
             )
             .unwrap();
         })
@@ -876,20 +850,6 @@ pub fn criterion_benchmark(c: &mut Criterion) {
 
     let fixed_planar422 = planar_image422.to_fixed();
 
-    c.bench_function("yuvutils YUV 4:2:2 -> RGBA", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            yuv422_to_rgba(
-                &fixed_planar422,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
-
     c.bench_function("yuvutils YUV 4:2:2 Bilinear -> RGBA", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
         b.iter(|| {
@@ -907,12 +867,11 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     c.bench_function("yuvutils YCgCo 4:2:2 Full -> RGBA", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
         b.iter(|| {
-            yuv422_to_rgba(
+            ycgco422_to_rgba(
                 &fixed_planar422,
                 &mut rgb_bytes,
                 dimensions.0 * 4u32,
                 YuvRange::Full,
-                YuvStandardMatrix::Bt601,
             )
             .unwrap();
         })
@@ -921,12 +880,11 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     c.bench_function("yuvutils YCgCo 4:2:2 Limited -> RGBA", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
         b.iter(|| {
-            yuv422_to_rgba(
+            ycgco422_to_rgba(
                 &fixed_planar422,
                 &mut rgb_bytes,
                 dimensions.0 * 4u32,
                 YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
             )
             .unwrap();
         })
@@ -1026,19 +984,39 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("yuvutils YUV 4:4:4 -> RGBA", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            yuv444_to_rgba(
-                &fixed_planar444,
-                &mut rgb_bytes,
-                dimensions.0 * 4u32,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
+    type Convert = fn(
+        &YuvPlanarImage<u8>,
+        &mut [u8],
+        u32,
+        YuvRange,
+        YuvStandardMatrix,
+    ) -> Result<(), yuv::YuvError>;
+    let planar: [(_, _, Convert, Convert); 3] = [
+        ("4:2:0", &fixed_planar, yuv420_to_rgb, yuv420_to_rgba),
+        ("4:2:2", &fixed_planar422, yuv422_to_rgb, yuv422_to_rgba),
+        ("4:4:4", &fixed_planar444, yuv444_to_rgb, yuv444_to_rgba),
+    ];
+    for (sampling, image, rgb, rgba) in planar {
+        for (format, channels, convert) in [("RGB", 3, rgb), ("RGBA", 4, rgba)] {
+            let stride = image.width * channels;
+            let mut dst = vec![0; stride as usize * image.height as usize];
+            for (range, suffix) in [(YuvRange::Limited, ""), (YuvRange::Full, " Full")] {
+                let name = format!("yuvutils YUV {sampling}{suffix} -> {format}");
+                c.bench_function(name, |b| {
+                    b.iter(|| {
+                        convert(
+                            black_box(image),
+                            black_box(&mut dst),
+                            stride,
+                            range,
+                            YuvStandardMatrix::Bt601,
+                        )
+                        .unwrap();
+                    });
+                });
+            }
+        }
+    }
 
     c.bench_function("libyuv YUV 4:4:4 -> RGBA", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
@@ -1058,19 +1036,39 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    c.bench_function("yuvutils YUV400 -> RGBA", |b| {
-        let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];
-        b.iter(|| {
-            yuv400_to_rgba(
-                &fixed_gray,
-                &mut rgb_bytes,
-                dimensions.0 * 4,
-                YuvRange::Limited,
-                YuvStandardMatrix::Bt601,
-            )
-            .unwrap();
-        })
-    });
+    // Use an independent, non-constant alpha plane. Prepare it outside
+    // the timed loops just like the luma plane.
+    let alpha: Vec<_> = src_bytes.chunks_exact(3).map(|rgb| rgb[1]).collect();
+    let gray_alpha = yuv::YuvGrayAlphaImage {
+        y_plane: fixed_gray.y_plane,
+        y_stride: fixed_gray.y_stride,
+        a_plane: &alpha,
+        a_stride: dimensions.0,
+        width: dimensions.0,
+        height: dimensions.1,
+    };
+    macro_rules! gray {
+        ($label:literal, $image:ident, $decode:path, $channels:literal) => {
+            c.bench_function(concat!("yuvutils ", $label), |b| {
+                let stride = dimensions.0 * $channels;
+                let mut buf = vec![0; stride as usize * dimensions.1 as usize];
+                b.iter(|| {
+                    $decode(
+                        black_box(&$image),
+                        black_box(&mut buf),
+                        stride,
+                        YuvRange::Limited,
+                        YuvStandardMatrix::Bt601,
+                    )
+                    .unwrap();
+                })
+            });
+        };
+    }
+    gray!("YUV400 -> RGB", fixed_gray, yuv::yuv400_to_rgb, 3);
+    gray!("YUV400 -> RGBA", fixed_gray, yuv400_to_rgba, 4);
+    gray!("YUV400A -> RGB", gray_alpha, yuv::yuv400_alpha_to_rgb, 3);
+    gray!("YUV400A -> RGBA", gray_alpha, yuv::yuv400_alpha_to_rgba, 4);
 
     c.bench_function("libyuv YUV 4:0:0 -> RGBA", |b| {
         let mut rgb_bytes = vec![0u8; dimensions.0 as usize * 4 * dimensions.1 as usize];

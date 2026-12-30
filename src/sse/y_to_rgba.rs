@@ -37,125 +37,65 @@ use std::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-pub(crate) fn sse_y_to_rgba_row<const DESTINATION_CHANNELS: u8>(
-    range: &YuvChromaRange,
-    transform: &CbCrInverseTransform<i32>,
-    y_plane: &[u8],
-    rgba: &mut [u8],
-    start_cx: usize,
-    width: usize,
-) {
-    unsafe {
-        sse_y_to_rgba_row_impl::<DESTINATION_CHANNELS>(
-            range, transform, y_plane, rgba, start_cx, width,
-        )
-    }
-}
-
 #[target_feature(enable = "sse4.1")]
-unsafe fn sse_y_to_rgba_row_impl<const DESTINATION_CHANNELS: u8>(
+pub(crate) unsafe fn sse_y_to_rgba_row<const CN: u8, const ALPHA: bool>(
+    y: &[u8],
+    a: &[u8],
+    dst: &mut [u8],
     range: &YuvChromaRange,
     transform: &CbCrInverseTransform<i32>,
-    y_plane: &[u8],
-    rgba: &mut [u8],
-    start_cx: usize,
-    width: usize,
 ) {
-    let destination_channels: YuvSourceChannels = DESTINATION_CHANNELS.into();
-    let channels = destination_channels.get_channels_count();
-
-    let mut cx = start_cx;
-
-    let y_ptr = y_plane.as_ptr();
-    let rgba_ptr = rgba.as_mut_ptr();
-
-    let y_corr = _mm_set1_epi8(range.bias_y as i8);
-    let v_luma_coeff = _mm_set1_epi16(transform.y_coef as i16);
-
-    let zeros = _mm_setzero_si128();
-
-    while cx + 16 < width {
-        let y_values = _mm_subs_epu8(_mm_loadu_si128(y_ptr.add(cx) as *const __m128i), y_corr);
-
-        let vh = _mm_expand8_hi_to_10(y_values);
-        let vl = _mm_expand8_lo_to_10(y_values);
-
-        let v_high = _mm_mulhrs_epi16(vh, v_luma_coeff);
-        let v_low = _mm_mulhrs_epi16(vl, v_luma_coeff);
-
-        let v_values = _mm_packus_epi16(v_low, v_high);
-
-        let dst_shift = cx * channels;
-
-        let v_alpha = _mm_set1_epi8(255u8 as i8);
-
-        _mm_store_interleave_rgb_for_yuv::<DESTINATION_CHANNELS>(
-            rgba_ptr.add(dst_shift),
-            v_values,
-            v_values,
-            v_values,
-            v_alpha,
+    if y.len() < 8 {
+        return crate::y_to_rgb::short_gray_row::<_, 8>(
+            sse_y_to_rgba_row::<CN, ALPHA>,
+            y,
+            a,
+            dst,
+            range,
+            transform,
         );
-
-        cx += 16;
     }
-
-    while cx + 8 < width {
-        let y_values = _mm_subs_epu8(_mm_loadu_si64(y_ptr.add(cx)), y_corr);
-
-        let v_low = _mm_mulhrs_epi16(_mm_expand8_lo_to_10(y_values), v_luma_coeff);
-
-        let v_values = _mm_packus_epi16(v_low, zeros);
-
-        let dst_shift = cx * channels;
-
-        let v_alpha = _mm_set1_epi8(255u8 as i8);
-
-        _mm_store_interleave_half_rgb_for_yuv::<DESTINATION_CHANNELS>(
-            rgba_ptr.add(dst_shift),
-            v_values,
-            v_values,
-            v_values,
-            v_alpha,
+    let channels = YuvSourceChannels::from(CN).get_channels_count();
+    let bias = _mm_set1_epi8(range.bias_y as i8);
+    let coef = _mm_set1_epi16(transform.y_coef as i16);
+    let opaque = _mm_set1_epi8(-1);
+    let mut x = 0;
+    while x + 16 <= y.len() {
+        let v = _mm_subs_epu8(_mm_loadu_si128(y.as_ptr().add(x).cast()), bias);
+        let hi = _mm_mulhrs_epi16(_mm_expand8_hi_to_10(v), coef);
+        let lo = _mm_mulhrs_epi16(_mm_expand8_lo_to_10(v), coef);
+        let gray = _mm_packus_epi16(lo, hi);
+        let alpha = if ALPHA {
+            _mm_loadu_si128(a.as_ptr().add(x).cast())
+        } else {
+            opaque
+        };
+        _mm_store_interleave_rgb_for_yuv::<CN>(
+            dst.as_mut_ptr().add(x * channels),
+            gray,
+            gray,
+            gray,
+            alpha,
         );
-
-        cx += 8;
+        x += 16;
     }
-
-    if cx < width {
-        let diff = width - cx;
-        assert!(diff <= 8);
-
-        let mut y_buffer: [u8; 8] = [0; 8];
-        let mut dst_buffer: [u8; 8 * 4] = [0; 8 * 4];
-        std::ptr::copy_nonoverlapping(
-            y_plane.get_unchecked(cx..).as_ptr(),
-            y_buffer.as_mut_ptr().cast(),
-            diff,
+    while x < y.len() {
+        x = x.min(y.len() - 8);
+        let v = _mm_subs_epu8(_mm_loadu_si64(y.as_ptr().add(x)), bias);
+        let lo = _mm_mulhrs_epi16(_mm_expand8_lo_to_10(v), coef);
+        let gray = _mm_packus_epi16(lo, _mm_setzero_si128());
+        let alpha = if ALPHA {
+            _mm_loadu_si64(a.as_ptr().add(x))
+        } else {
+            opaque
+        };
+        _mm_store_interleave_half_rgb_for_yuv::<CN>(
+            dst.as_mut_ptr().add(x * channels),
+            gray,
+            gray,
+            gray,
+            alpha,
         );
-
-        let y_values = _mm_subs_epu8(_mm_loadu_si64(y_buffer.as_ptr().cast()), y_corr);
-
-        let v_low = _mm_mulhrs_epi16(_mm_expand8_lo_to_10(y_values), v_luma_coeff);
-
-        let v_values = _mm_packus_epi16(v_low, zeros);
-
-        let v_alpha = _mm_set1_epi8(255u8 as i8);
-
-        _mm_store_interleave_half_rgb_for_yuv::<DESTINATION_CHANNELS>(
-            dst_buffer.as_mut_ptr().cast(),
-            v_values,
-            v_values,
-            v_values,
-            v_alpha,
-        );
-
-        let dst_shift = cx * channels;
-
-        std::ptr::copy_nonoverlapping(
-            dst_buffer.as_ptr().cast(),
-            rgba_ptr.add(dst_shift),
-            diff * channels,
-        );
+        x += 8;
     }
 }

@@ -26,554 +26,174 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-use crate::internals::{ProcessedOffset, RowDBiPlanarInversionHandler};
-use crate::numerics::{qrshr, to_ne};
+use crate::numerics::qrshr;
 use crate::yuv_error::check_rgba_destination;
+use crate::yuv_nv_p16_to_rgb16::{for_each_biplanar_row, PRow};
 use crate::yuv_support::*;
 use crate::{YuvBiPlanarImage, YuvError};
-#[cfg(feature = "rayon")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-#[cfg(feature = "rayon")]
-use rayon::prelude::{ParallelSlice, ParallelSliceMut};
 
-type RowHandlerFn = unsafe fn(
-    y_plane: &[u16],
-    uv_plane: &[u16],
-    bgra: &mut [u8],
-    width: u32,
-    range: &YuvChromaRange,
-    transform: &CbCrInverseTransform<i32>,
-    start_cx: usize,
-    start_ux: usize,
-) -> ProcessedOffset;
-
-struct RowHandlerBalanced<
-    const DESTINATION_CHANNELS: u8,
-    const NV_ORDER: u8,
+// P010/P210/P410 and P012/P212/P412 store little-endian MSB-aligned UV pairs.
+fn row_handler<
+    const DEST: u8,
     const SAMPLING: u8,
-    const ENDIANNESS: u8,
-    const BYTES_POSITION: u8,
+    const DEPTH: usize,
     const PRECISION: i32,
-    const BIT_DEPTH: usize,
-> {
-    handler: Option<RowHandlerFn>,
-}
-
-#[cfg(feature = "professional_mode")]
-struct RowHandlerProfessional<
-    const DESTINATION_CHANNELS: u8,
-    const NV_ORDER: u8,
-    const SAMPLING: u8,
-    const ENDIANNESS: u8,
-    const BYTES_POSITION: u8,
-    const PRECISION: i32,
-    const BIT_DEPTH: usize,
-> {
-    handler: Option<RowHandlerFn>,
-}
-
-impl<
-        const DESTINATION_CHANNELS: u8,
-        const NV_ORDER: u8,
-        const SAMPLING: u8,
-        const ENDIANNESS: u8,
-        const BYTES_POSITION: u8,
-        const PRECISION: i32,
-        const BIT_DEPTH: usize,
-    > Default
-    for RowHandlerBalanced<
-        DESTINATION_CHANNELS,
-        NV_ORDER,
-        SAMPLING,
-        ENDIANNESS,
-        BYTES_POSITION,
-        PRECISION,
-        BIT_DEPTH,
-    >
-{
-    fn default() -> Self {
-        if PRECISION == 13 {
-            assert_eq!(PRECISION, 13);
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            {
-                use crate::neon::neon_yuv_nv12_p10_to_rgba_row;
-                return Self {
-                    handler: Some(
-                        neon_yuv_nv12_p10_to_rgba_row::<
-                            DESTINATION_CHANNELS,
-                            NV_ORDER,
-                            SAMPLING,
-                            ENDIANNESS,
-                            BYTES_POSITION,
-                            PRECISION,
-                            BIT_DEPTH,
-                        >,
-                    ),
-                };
-            }
-        }
-        Self { handler: None }
-    }
-}
-
-#[cfg(feature = "professional_mode")]
-impl<
-        const DESTINATION_CHANNELS: u8,
-        const NV_ORDER: u8,
-        const SAMPLING: u8,
-        const ENDIANNESS: u8,
-        const BYTES_POSITION: u8,
-        const PRECISION: i32,
-        const BIT_DEPTH: usize,
-    > Default
-    for RowHandlerProfessional<
-        DESTINATION_CHANNELS,
-        NV_ORDER,
-        SAMPLING,
-        ENDIANNESS,
-        BYTES_POSITION,
-        PRECISION,
-        BIT_DEPTH,
-    >
-{
-    fn default() -> Self {
+    const SHIFT: i32,
+>(
+    _t: &mut CbCrInverseTransform<i32>,
+) -> Option<PRow<u8>> {
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), feature = "avx"))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // AVX2 adds one unit separately to the blue channel for Q14.
         if PRECISION == 14 {
-            assert_eq!(PRECISION, 14);
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            {
-                use crate::neon::neon_yuv_nv12_p10_to_rgba_row_prof;
-                return Self {
-                    handler: Some(
-                        neon_yuv_nv12_p10_to_rgba_row_prof::<
-                            DESTINATION_CHANNELS,
-                            NV_ORDER,
-                            SAMPLING,
-                            ENDIANNESS,
-                            BYTES_POSITION,
-                            BIT_DEPTH,
-                        >,
-                    ),
-                };
-            }
+            _t.cb_coef = _t.cb_coef.saturating_sub(1 << 14);
         }
-        Self { handler: None }
+        if !_t.fits_signed_words() {
+            return None;
+        }
+        return Some(crate::avx2::avx2_p10_to_rgb8::<DEST, SAMPLING, DEPTH, SHIFT>);
     }
-}
-
-macro_rules! impl_row_handler {
-    ($struct_name:ident) => {
-        impl<
-                const DESTINATION_CHANNELS: u8,
-                const NV_ORDER: u8,
-                const SAMPLING: u8,
-                const ENDIANNESS: u8,
-                const BYTES_POSITION: u8,
-                const PRECISION: i32,
-                const BIT_DEPTH: usize,
-            > RowDBiPlanarInversionHandler<u16, u8, i32>
-            for $struct_name<
-                DESTINATION_CHANNELS,
-                NV_ORDER,
-                SAMPLING,
-                ENDIANNESS,
-                BYTES_POSITION,
-                PRECISION,
-                BIT_DEPTH,
-            >
-        {
-            fn handle_row(
-                &self,
-                y_plane: &[u16],
-                uv_plane: &[u16],
-                rgba: &mut [u8],
-                width: u32,
-                chroma: YuvChromaRange,
-                transform: &CbCrInverseTransform<i32>,
-            ) -> ProcessedOffset {
-                if let Some(handler) = self.handler {
-                    unsafe {
-                        return handler(y_plane, uv_plane, rgba, width, &chroma, transform, 0, 0);
-                    }
-                }
-                ProcessedOffset { cx: 0, ux: 0 }
-            }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        const ORDER: u8 = YuvNVOrder::UV as u8;
+        const ENDIAN: u8 = YuvEndianness::LittleEndian as u8;
+        const POS: u8 = YuvBytesPacking::MostSignificantBytes as u8;
+        #[cfg(feature = "professional_mode")]
+        if PRECISION == 14 {
+            return Some(
+                crate::neon::neon_yuv_nv12_p10_to_rgba_row_prof::<
+                    DEST,
+                    ORDER,
+                    SAMPLING,
+                    ENDIAN,
+                    POS,
+                    DEPTH,
+                >,
+            );
         }
-    };
+        Some(
+            crate::neon::neon_yuv_nv12_p10_to_rgba_row::<
+                DEST,
+                ORDER,
+                SAMPLING,
+                ENDIAN,
+                POS,
+                PRECISION,
+                DEPTH,
+            >,
+        )
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    None
 }
 
-impl_row_handler!(RowHandlerBalanced);
-#[cfg(feature = "professional_mode")]
-impl_row_handler!(RowHandlerProfessional);
-
-fn yuv_nv_p10_to_image_impl_d<
-    const DESTINATION_CHANNELS: u8,
-    const NV_ORDER: u8,
+fn convert<
+    const DEST: u8,
     const SAMPLING: u8,
-    const ENDIANNESS: u8,
-    const BYTES_POSITION: u8,
+    const DEPTH: usize,
     const PRECISION: i32,
-    const V_R_SHR: i32,
+    const SHIFT: i32,
 >(
     image: &YuvBiPlanarImage<u16>,
-    bgra: &mut [u8],
-    bgra_stride: u32,
+    dst: &mut [u8],
+    stride: u32,
     range: YuvRange,
     matrix: YuvStandardMatrix,
-    row_handler: impl RowDBiPlanarInversionHandler<u16, u8, i32> + Send + Sync,
 ) -> Result<(), YuvError> {
-    let dst_chans: YuvSourceChannels = DESTINATION_CHANNELS.into();
-    let channels = dst_chans.get_channels_count();
-    let uv_order: YuvNVOrder = NV_ORDER.into();
-    let chroma_subsampling: YuvChromaSubsampling = SAMPLING.into();
-
-    const BIT_DEPTH: usize = 10;
-
-    image.check_constraints(chroma_subsampling)?;
-    check_rgba_destination(bgra, bgra_stride, image.width, image.height, channels)?;
-
-    let chroma_range = get_yuv_range(BIT_DEPTH as u32, range);
-    let kr_kb = matrix.get_kr_kb();
-    let i_transform = search_inverse_transform(
+    let format = YuvSourceChannels::from(DEST);
+    let channels = format.get_channels_count();
+    let sampling = YuvChromaSubsampling::from(SAMPLING);
+    image.check_constraints(sampling)?;
+    check_rgba_destination(dst, stride, image.width, image.height, channels)?;
+    let bias = get_yuv_range(DEPTH as u32, range);
+    let t = search_inverse_transform(
         PRECISION,
-        BIT_DEPTH as u32,
+        DEPTH as u32,
         range,
         matrix,
-        chroma_range,
-        kr_kb,
+        bias,
+        matrix.get_kr_kb(),
     );
-    let cr_coef = i_transform.cr_coef;
-    let cb_coef = i_transform.cb_coef;
-    let y_coef = i_transform.y_coef;
-    let g_coef_1 = i_transform.g_coeff_1;
-    let g_coef_2 = i_transform.g_coeff_2;
-
-    let bias_y = chroma_range.bias_y as i32;
-    let bias_uv = chroma_range.bias_uv as i32;
-
-    let msb_shift = 16 - BIT_DEPTH as i32;
-    let width = image.width;
-
-    let process_halved_chroma_row = |y_src: &[u16], uv_src: &[u16], rgba: &mut [u8]| {
-        let processed =
-            row_handler.handle_row(y_src, uv_src, rgba, image.width, chroma_range, &i_transform);
-        if processed.cx != image.width as usize {
-            for ((rgba, y_src), uv_src) in rgba
-                .chunks_exact_mut(channels * 2)
-                .zip(y_src.chunks_exact(2))
-                .zip(uv_src.chunks_exact(2))
-                .skip(processed.cx / 2)
-            {
-                let y_vl0 = to_ne::<ENDIANNESS, BYTES_POSITION>(y_src[0], msb_shift) as i32;
-                let mut cb_value = to_ne::<ENDIANNESS, BYTES_POSITION>(
-                    uv_src[uv_order.get_u_position()],
-                    msb_shift,
-                ) as i32;
-                let mut cr_value = to_ne::<ENDIANNESS, BYTES_POSITION>(
-                    uv_src[uv_order.get_v_position()],
-                    msb_shift,
-                ) as i32;
-
-                let y_value0: i32 = (y_vl0 - bias_y) * y_coef;
-
-                cb_value -= bias_uv;
-                cr_value -= bias_uv;
-
-                let r_p0 = qrshr::<V_R_SHR, 8>(y_value0 + cr_coef * cr_value);
-                let b_p0 = qrshr::<V_R_SHR, 8>(y_value0 + cb_coef * cb_value);
-                let g_p0 =
-                    qrshr::<V_R_SHR, 8>(y_value0 - g_coef_1 * cr_value - g_coef_2 * cb_value);
-
-                rgba[dst_chans.get_b_channel_offset()] = b_p0 as u8;
-                rgba[dst_chans.get_g_channel_offset()] = g_p0 as u8;
-                rgba[dst_chans.get_r_channel_offset()] = r_p0 as u8;
-
-                if dst_chans.has_alpha() {
-                    rgba[dst_chans.get_a_channel_offset()] = 255u8;
-                }
-
-                let y_vl1 = to_ne::<ENDIANNESS, BYTES_POSITION>(y_src[1], msb_shift) as i32;
-
-                let y_value1: i32 = (y_vl1 - bias_y) * y_coef;
-
-                let r_p1 = qrshr::<V_R_SHR, 8>(y_value1 + cr_coef * cr_value);
-                let b_p1 = qrshr::<V_R_SHR, 8>(y_value1 + cb_coef * cb_value);
-                let g_p1 =
-                    qrshr::<V_R_SHR, 8>(y_value1 - g_coef_1 * cr_value - g_coef_2 * cb_value);
-
-                rgba[channels + dst_chans.get_b_channel_offset()] = b_p1 as u8;
-                rgba[channels + dst_chans.get_g_channel_offset()] = g_p1 as u8;
-                rgba[channels + dst_chans.get_r_channel_offset()] = r_p1 as u8;
-
-                if dst_chans.has_alpha() {
-                    rgba[channels + dst_chans.get_a_channel_offset()] = 255;
-                }
-            }
-
-            if width & 1 != 0 {
-                let rgba = rgba.chunks_exact_mut(channels * 2).into_remainder();
-                let rgba = &mut rgba[0..channels];
-                let uv_src = uv_src.chunks_exact(2).last().unwrap();
-                let y_src = y_src.chunks_exact(2).remainder();
-
-                let y_vl0 = to_ne::<ENDIANNESS, BYTES_POSITION>(y_src[0], msb_shift) as i32;
-                let y_value0: i32 = (y_vl0 - bias_y) * y_coef;
-                let mut cb_value = to_ne::<ENDIANNESS, BYTES_POSITION>(
-                    uv_src[uv_order.get_u_position()],
-                    msb_shift,
-                ) as i32;
-                let mut cr_value = to_ne::<ENDIANNESS, BYTES_POSITION>(
-                    uv_src[uv_order.get_v_position()],
-                    msb_shift,
-                ) as i32;
-
-                cb_value -= bias_uv;
-                cr_value -= bias_uv;
-
-                let r_p0 = qrshr::<V_R_SHR, 8>(y_value0 + cr_coef * cr_value);
-                let b_p0 = qrshr::<V_R_SHR, 8>(y_value0 + cb_coef * cb_value);
-                let g_p0 =
-                    qrshr::<V_R_SHR, 8>(y_value0 - g_coef_1 * cr_value - g_coef_2 * cb_value);
-
-                rgba[dst_chans.get_b_channel_offset()] = b_p0 as u8;
-                rgba[dst_chans.get_g_channel_offset()] = g_p0 as u8;
-                rgba[dst_chans.get_r_channel_offset()] = r_p0 as u8;
-
-                if dst_chans.has_alpha() {
-                    rgba[dst_chans.get_a_channel_offset()] = 255u8;
-                }
-            }
-        }
-    };
-
-    let y_stride = image.y_stride;
-    let uv_stride = image.uv_stride;
-    let y_plane = image.y_plane;
-    let uv_plane = image.uv_plane;
-
-    if chroma_subsampling == YuvChromaSubsampling::Yuv444 {
-        let iter;
-        #[cfg(feature = "rayon")]
-        {
-            iter = y_plane
-                .par_chunks_exact(y_stride as usize)
-                .zip(uv_plane.par_chunks_exact(uv_stride as usize))
-                .zip(bgra.par_chunks_exact_mut(bgra_stride as usize));
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            iter = y_plane
-                .chunks_exact(y_stride as usize)
-                .zip(uv_plane.chunks_exact(uv_stride as usize))
-                .zip(bgra.chunks_exact_mut(bgra_stride as usize));
-        }
-        iter.for_each(|((y_src, uv_src), rgba)| {
-            let y_src = &y_src[0..image.width as usize];
-            let processed = row_handler.handle_row(
-                y_src,
-                uv_src,
-                rgba,
-                image.width,
-                chroma_range,
-                &i_transform,
-            );
-            if processed.cx != image.width as usize {
-                for ((rgba, &y_src), uv_src) in rgba
-                    .chunks_exact_mut(channels)
-                    .zip(y_src.iter())
-                    .zip(uv_src.chunks_exact(2))
-                    .skip(processed.cx)
-                {
-                    let y_vl = to_ne::<ENDIANNESS, BYTES_POSITION>(y_src, msb_shift) as i32;
-                    let mut cb_value = to_ne::<ENDIANNESS, BYTES_POSITION>(
-                        uv_src[uv_order.get_u_position()],
-                        msb_shift,
-                    ) as i32;
-                    let mut cr_value = to_ne::<ENDIANNESS, BYTES_POSITION>(
-                        uv_src[uv_order.get_v_position()],
-                        msb_shift,
-                    ) as i32;
-
-                    let y_value: i32 = (y_vl - bias_y) * y_coef;
-
-                    cb_value -= bias_uv;
-                    cr_value -= bias_uv;
-
-                    let r_p16 = qrshr::<V_R_SHR, 8>(y_value + cr_coef * cr_value);
-                    let b_p16 = qrshr::<V_R_SHR, 8>(y_value + cb_coef * cb_value);
-                    let g_p16 =
-                        qrshr::<V_R_SHR, 8>(y_value - g_coef_1 * cr_value - g_coef_2 * cb_value);
-
-                    rgba[dst_chans.get_b_channel_offset()] = b_p16 as u8;
-                    rgba[dst_chans.get_g_channel_offset()] = g_p16 as u8;
-                    rgba[dst_chans.get_r_channel_offset()] = r_p16 as u8;
-
-                    if dst_chans.has_alpha() {
-                        rgba[dst_chans.get_a_channel_offset()] = 255u8;
-                    }
-                }
-            }
-        });
-    } else if chroma_subsampling == YuvChromaSubsampling::Yuv422 {
-        let iter;
-        #[cfg(feature = "rayon")]
-        {
-            iter = y_plane
-                .par_chunks_exact(y_stride as usize)
-                .zip(uv_plane.par_chunks_exact(uv_stride as usize))
-                .zip(bgra.par_chunks_exact_mut(bgra_stride as usize));
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            iter = y_plane
-                .chunks_exact(y_stride as usize)
-                .zip(uv_plane.chunks_exact(uv_stride as usize))
-                .zip(bgra.chunks_exact_mut(bgra_stride as usize));
-        }
-        iter.for_each(|((y_src, uv_src), rgba)| {
-            process_halved_chroma_row(
-                &y_src[..image.width as usize],
-                &uv_src[..(image.width as usize).div_ceil(2) * 2],
-                &mut rgba[..image.width as usize * channels],
-            );
-        });
-    } else if chroma_subsampling == YuvChromaSubsampling::Yuv420 {
-        let iter;
-        #[cfg(feature = "rayon")]
-        {
-            iter = y_plane
-                .par_chunks_exact(y_stride as usize * 2)
-                .zip(uv_plane.par_chunks_exact(uv_stride as usize))
-                .zip(bgra.par_chunks_exact_mut(bgra_stride as usize * 2));
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            iter = y_plane
-                .chunks_exact(y_stride as usize * 2)
-                .zip(uv_plane.chunks_exact(uv_stride as usize))
-                .zip(bgra.chunks_exact_mut(bgra_stride as usize * 2));
-        }
-        iter.for_each(|((y_src, uv_src), rgba)| {
-            for (y_src, rgba) in y_src
-                .chunks_exact(y_stride as usize)
-                .zip(rgba.chunks_exact_mut(bgra_stride as usize))
-            {
-                process_halved_chroma_row(
-                    &y_src[..image.width as usize],
-                    &uv_src[..(image.width as usize).div_ceil(2) * 2],
-                    &mut rgba[..image.width as usize * channels],
-                );
-            }
-        });
-        if image.height & 1 != 0 {
-            let y_src = y_plane.chunks_exact(y_stride as usize * 2).remainder();
-            let uv_src = uv_plane.chunks_exact(uv_stride as usize).last().unwrap();
-            let rgba = bgra
-                .chunks_exact_mut(bgra_stride as usize * 2)
-                .into_remainder();
-            process_halved_chroma_row(
-                &y_src[..image.width as usize],
-                &uv_src[..(image.width as usize).div_ceil(2) * 2],
-                &mut rgba[..image.width as usize * channels],
-            );
-        }
+    // Custom matrices can exceed the signed word range of the SIMD coefficients.
+    let mut simd_t = t;
+    let handler = if matches!(matrix, YuvStandardMatrix::Custom(..)) && DEPTH == 12 {
+        None
     } else {
-        unreachable!();
+        row_handler::<DEST, SAMPLING, DEPTH, PRECISION, SHIFT>(&mut simd_t)
+    };
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if let (YuvChromaSubsampling::Yuv420, 13, Some(single_row)) = (sampling, PRECISION, handler) {
+        #[cfg(feature = "rayon")]
+        use rayon::prelude::*;
+        let dst = crate::yuv_error::split_rgba_destination(
+            dst,
+            stride,
+            image.width,
+            image.height,
+            channels,
+        );
+        let stride = stride as usize;
+        let w = image.width as usize;
+        #[cfg(feature = "rayon")]
+        let rows = dst.par_chunks_mut(2 * stride);
+        #[cfg(not(feature = "rayon"))]
+        let rows = dst.chunks_mut(2 * stride);
+        rows.enumerate().for_each(|(i, dst)| {
+            let y = &image.y_plane[2 * i * image.y_stride as usize..];
+            let uv = &image.uv_plane[i * image.uv_stride as usize..][..2 * w.div_ceil(2)];
+            if dst.len() > stride {
+                let (d0, d1) = dst.split_at_mut(stride);
+                let (y0, y1) = y.split_at(image.y_stride as usize);
+                unsafe {
+                    crate::neon::neon_p_to_rgb8_420::<DEST, DEPTH>(
+                        [&y0[..w], &y1[..w]],
+                        uv,
+                        [&mut d0[..w * channels], &mut d1[..w * channels]],
+                        &bias,
+                        &t,
+                    )
+                };
+            } else {
+                unsafe {
+                    single_row(&y[..w], uv, dst, &bias, &t);
+                }
+            }
+        });
+        return Ok(());
     }
-
+    let pixels_per_pair = if sampling == YuvChromaSubsampling::Yuv444 {
+        1
+    } else {
+        2
+    };
+    let sample = |x: u16| (u16::from_le(x) >> (16 - DEPTH)) as i32;
+    for_each_biplanar_row(image, dst, stride, channels, sampling, |y, uv, rgb| {
+        if let Some(f) = handler {
+            // SAFETY: the selected backend is available and all slices are active rows.
+            return unsafe { f(y, uv, rgb, &bias, &simd_t) };
+        }
+        for ((luma, uv), out) in y
+            .chunks(pixels_per_pair)
+            .zip(uv.chunks_exact(2))
+            .zip(rgb.chunks_mut(channels * pixels_per_pair))
+        {
+            let u = sample(uv[0]) - bias.bias_uv as i32;
+            let v = sample(uv[1]) - bias.bias_uv as i32;
+            let r = t.cr_coef * v;
+            let g = -t.g_coeff_1 * v - t.g_coeff_2 * u;
+            let b = t.cb_coef * u;
+            for (&y, px) in luma.iter().zip(out.chunks_exact_mut(channels)) {
+                let y = (sample(y) - bias.bias_y as i32) * t.y_coef;
+                px[format.get_r_channel_offset()] = qrshr::<SHIFT, 8>(y + r) as u8;
+                px[format.get_g_channel_offset()] = qrshr::<SHIFT, 8>(y + g) as u8;
+                px[format.get_b_channel_offset()] = qrshr::<SHIFT, 8>(y + b) as u8;
+                if format.has_alpha() {
+                    px[3] = 255;
+                }
+            }
+        }
+    });
     Ok(())
-}
-
-#[inline]
-fn yuv_nv_p10_to_image_impl<
-    const DESTINATION_CHANNELS: u8,
-    const NV_ORDER: u8,
-    const SAMPLING: u8,
-    const ENDIANNESS: u8,
-    const BYTES_POSITION: u8,
->(
-    image: &YuvBiPlanarImage<u16>,
-    bgra: &mut [u8],
-    bgra_stride: u32,
-    range: YuvRange,
-    matrix: YuvStandardMatrix,
-    mode: YuvConversionMode,
-) -> Result<(), YuvError> {
-    match mode {
-        #[cfg(feature = "fast_mode")]
-        YuvConversionMode::Fast => yuv_nv_p10_to_image_impl_d::<
-            DESTINATION_CHANNELS,
-            NV_ORDER,
-            SAMPLING,
-            ENDIANNESS,
-            BYTES_POSITION,
-            13,
-            15,
-        >(
-            image,
-            bgra,
-            bgra_stride,
-            range,
-            matrix,
-            RowHandlerBalanced::<
-                DESTINATION_CHANNELS,
-                NV_ORDER,
-                SAMPLING,
-                ENDIANNESS,
-                BYTES_POSITION,
-                13,
-                10,
-            >::default(),
-        ),
-        YuvConversionMode::Balanced => yuv_nv_p10_to_image_impl_d::<
-            DESTINATION_CHANNELS,
-            NV_ORDER,
-            SAMPLING,
-            ENDIANNESS,
-            BYTES_POSITION,
-            13,
-            15,
-        >(
-            image,
-            bgra,
-            bgra_stride,
-            range,
-            matrix,
-            RowHandlerBalanced::<
-                DESTINATION_CHANNELS,
-                NV_ORDER,
-                SAMPLING,
-                ENDIANNESS,
-                BYTES_POSITION,
-                13,
-                10,
-            >::default(),
-        ),
-        #[cfg(feature = "professional_mode")]
-        YuvConversionMode::Professional => yuv_nv_p10_to_image_impl_d::<
-            DESTINATION_CHANNELS,
-            NV_ORDER,
-            SAMPLING,
-            ENDIANNESS,
-            BYTES_POSITION,
-            14,
-            16,
-        >(
-            image,
-            bgra,
-            bgra_stride,
-            range,
-            matrix,
-            RowHandlerProfessional::<
-                DESTINATION_CHANNELS,
-                NV_ORDER,
-                SAMPLING,
-                ENDIANNESS,
-                BYTES_POSITION,
-                14,
-                10,
-            >::default(),
-        ),
-    }
 }
 
 macro_rules! d_cnv {
@@ -585,17 +205,16 @@ and converts it to ", $px_name," format with 8-bit precision.
 
 # Arguments
 
-* `bi_planar_image` - Source ", stringify!($bit_precision)," image.
-* `dst` - A mutable slice to store the converted ", $px_name," data.
-* `dst_stride` - The stride (components per row) for the ", $px_name," image data.
+* `bi_planar_image` - Source ", stringify!($bit_precision),"-bit image. Samples occupy the most significant bits of little-endian 16-bit words.
+* `rgba` - A mutable slice to store the converted ", $px_name," data.
+* `rgba_stride` - The stride (components per row) for the ", $px_name," image data.
 * `range` - range of YUV, see [YuvRange] for more info.
 * `matrix` - The YUV standard matrix (BT.601 or BT.709 or BT.2020 or other).
 * `mode` - See [YuvConversionMode] for more info.
 
-# Panics
+# Errors
 
-This function panics if the lengths of the planes or the input ", $px_name," data are not valid based
-on the specified width, height, and strides, or if invalid YUV range or matrix is provided.")]
+Returns an error for invalid dimensions, strides or buffer lengths.")]
         pub fn $method(
             bi_planar_image: &YuvBiPlanarImage<u16>,
             rgba: &mut [u8],
@@ -604,14 +223,19 @@ on the specified width, height, and strides, or if invalid YUV range or matrix i
             matrix: YuvStandardMatrix,
             mode: YuvConversionMode,
         ) -> Result<(), YuvError> {
-            let dispatcher = yuv_nv_p10_to_image_impl::<
-                    { $px_fmt as u8 },
-                    { YuvNVOrder::UV as u8 },
-                    { $subsampling as u8 },
-                    { YuvEndianness::LittleEndian as u8 },
-                    { YuvBytesPacking::MostSignificantBytes as u8 },
-                >;
-            dispatcher(bi_planar_image, rgba, rgba_stride, range, matrix, mode)
+            let precision = match mode {
+                #[cfg(feature="fast_mode")] YuvConversionMode::Fast => 13,
+                YuvConversionMode::Balanced => 13,
+                #[cfg(feature="professional_mode")] YuvConversionMode::Professional => 14,
+            };
+            if precision == 14 {
+                return convert::<{ $px_fmt as u8 }, { $subsampling as u8 }, $bit_precision, 14, {14 + $bit_precision - 8}>(
+                    bi_planar_image, rgba, rgba_stride, range, matrix,
+                );
+            }
+            convert::<{ $px_fmt as u8 }, { $subsampling as u8 }, $bit_precision, 13, {13 + $bit_precision - 8}>(
+                bi_planar_image, rgba, rgba_stride, range, matrix,
+            )
         }
     };
 }
@@ -714,3 +338,228 @@ d_cnv!(
     "BGRA",
     10
 );
+
+d_cnv!(
+    p012_to_rgba,
+    YuvSourceChannels::Rgba,
+    YuvChromaSubsampling::Yuv420,
+    "P012",
+    "RGBA",
+    12
+);
+d_cnv!(
+    p012_to_rgb,
+    YuvSourceChannels::Rgb,
+    YuvChromaSubsampling::Yuv420,
+    "P012",
+    "RGB",
+    12
+);
+d_cnv!(
+    p012_to_bgr,
+    YuvSourceChannels::Bgr,
+    YuvChromaSubsampling::Yuv420,
+    "P012",
+    "BGR",
+    12
+);
+d_cnv!(
+    p012_to_bgra,
+    YuvSourceChannels::Bgra,
+    YuvChromaSubsampling::Yuv420,
+    "P012",
+    "BGRA",
+    12
+);
+
+d_cnv!(
+    p212_to_rgba,
+    YuvSourceChannels::Rgba,
+    YuvChromaSubsampling::Yuv422,
+    "P212",
+    "RGBA",
+    12
+);
+d_cnv!(
+    p212_to_rgb,
+    YuvSourceChannels::Rgb,
+    YuvChromaSubsampling::Yuv422,
+    "P212",
+    "RGB",
+    12
+);
+d_cnv!(
+    p212_to_bgr,
+    YuvSourceChannels::Bgr,
+    YuvChromaSubsampling::Yuv422,
+    "P212",
+    "BGR",
+    12
+);
+d_cnv!(
+    p212_to_bgra,
+    YuvSourceChannels::Bgra,
+    YuvChromaSubsampling::Yuv422,
+    "P212",
+    "BGRA",
+    12
+);
+
+d_cnv!(
+    p412_to_rgba,
+    YuvSourceChannels::Rgba,
+    YuvChromaSubsampling::Yuv444,
+    "P412",
+    "RGBA",
+    12
+);
+d_cnv!(
+    p412_to_rgb,
+    YuvSourceChannels::Rgb,
+    YuvChromaSubsampling::Yuv444,
+    "P412",
+    "RGB",
+    12
+);
+d_cnv!(
+    p412_to_bgr,
+    YuvSourceChannels::Bgr,
+    YuvChromaSubsampling::Yuv444,
+    "P412",
+    "BGR",
+    12
+);
+d_cnv!(
+    p412_to_bgra,
+    YuvSourceChannels::Bgra,
+    YuvChromaSubsampling::Yuv444,
+    "P412",
+    "BGRA",
+    12
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Decode = fn(
+        &YuvBiPlanarImage<u16>,
+        &mut [u8],
+        u32,
+        YuvRange,
+        YuvStandardMatrix,
+        YuvConversionMode,
+    ) -> Result<(), YuvError>;
+
+    #[test]
+    fn p12_to_bytes_matches_scalar() {
+        use YuvStandardMatrix::*;
+        for matrix in [
+            Bt601,
+            Bt709,
+            Bt2020,
+            Smpte240,
+            Bt470_6,
+            Fcc,
+            Custom(0.32, 0.117),
+        ] {
+            check_p12(matrix);
+        }
+    }
+
+    fn check_p12(matrix: YuvStandardMatrix) {
+        let formats: [(usize, usize, [Decode; 4]); 3] = [
+            (2, 2, [p012_to_rgb, p012_to_rgba, p012_to_bgr, p012_to_bgra]),
+            (2, 1, [p212_to_rgb, p212_to_rgba, p212_to_bgr, p212_to_bgra]),
+            (1, 1, [p412_to_rgb, p412_to_rgba, p412_to_bgr, p412_to_bgra]),
+        ];
+        let modes = [
+            (YuvConversionMode::Balanced, 13),
+            #[cfg(feature = "fast_mode")]
+            (YuvConversionMode::Fast, 13),
+            #[cfg(feature = "professional_mode")]
+            (YuvConversionMode::Professional, 14),
+        ];
+        for (dx, dy, decoders) in formats {
+            // At width 18 AVX2 overlaps a vector. Width 19 requires a
+            // padded block for subsampled chroma to keep pairs aligned.
+            for w in [1usize, 7, 8, 15, 16, 17, 18, 19, 30, 31, 32, 33, 65] {
+                let h = 3usize;
+                let uv_width = 2 * w.div_ceil(dx);
+                let ys = w + 3;
+                let cs = uv_width + 1;
+                // The low four bits are padding and the final row has no trailing padding.
+                let plane = |len, step: usize| {
+                    (0..len)
+                        .map(|i| ((i * step + 11) as u16).to_le())
+                        .collect::<Vec<_>>()
+                };
+                let y = plane(ys * (h - 1) + w, 10617);
+                let uv = plane(cs * (h.div_ceil(dy) - 1) + uv_width, 23341);
+                let image = YuvBiPlanarImage {
+                    width: w as _,
+                    height: h as _,
+                    y_plane: &y,
+                    y_stride: ys as _,
+                    uv_plane: &uv,
+                    uv_stride: cs as _,
+                };
+                for range in [YuvRange::Full, YuvRange::Limited] {
+                    let bias = get_yuv_range(12, range);
+                    for (mode, precision) in modes {
+                        let t = search_inverse_transform(
+                            precision,
+                            12,
+                            range,
+                            matrix,
+                            bias,
+                            matrix.get_kr_kb(),
+                        );
+                        let shift = precision + 4;
+                        let byte = |v: i32| ((v + (1 << (shift - 1))) >> shift).clamp(0, 255) as u8;
+                        for (index, decode) in decoders.iter().enumerate() {
+                            let channels = 3 + index % 2;
+                            let stride = channels * w + 5;
+                            let mut expected = vec![0xa5; stride * h];
+                            let mut actual = expected.clone();
+                            for row in 0..h {
+                                for x in 0..w {
+                                    let k = (row / dy) * cs + 2 * (x / dx);
+                                    let sample = |w| (u16::from_le(w) >> 4) as i32;
+                                    let l =
+                                        (sample(y[row * ys + x]) - bias.bias_y as i32) * t.y_coef;
+                                    let u = sample(uv[k]) - bias.bias_uv as i32;
+                                    let v = sample(uv[k + 1]) - bias.bias_uv as i32;
+                                    let mut px = [
+                                        byte(l + t.cr_coef * v),
+                                        byte(l - t.g_coeff_1 * v - t.g_coeff_2 * u),
+                                        byte(l + t.cb_coef * u),
+                                        255,
+                                    ];
+                                    if index >= 2 {
+                                        px.swap(0, 2);
+                                    }
+                                    expected[row * stride + x * channels..][..channels]
+                                        .copy_from_slice(&px[..channels]);
+                                }
+                            }
+                            decode(
+                                &image,
+                                &mut actual[..stride * h - 5],
+                                stride as _,
+                                range,
+                                matrix,
+                                mode,
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                actual, expected,
+                                "{dx}x{dy}, {w} pixels, {matrix:?}, {mode:?}, {range:?}, order {index}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

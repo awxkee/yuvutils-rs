@@ -132,90 +132,98 @@ cargo +nightly bench --bench yuv8 --manifest-path ./app/Cargo.toml --features ni
 
 | Conversion             | time(NEON) | Time(AVX2 Win) | Time(AVX2) | Time(AVX-512) |
 |------------------------|:----------:|:--------------:|:----------:|:-------------:|
-| utils RGB->YUV 4:2:0   |  255.25µs  |    354.25µs    |  973.17µs  |   722.87µs    |
-| libyuv RGB->YUV 4:2:0  |  306.80µs  |     3.62ms     |   1.10ms   |   972.52µs    |
-| utils RGBA->YUV 4:2:0  |  257.02µs  |    367.47µs    |  781.54µs  |   785.93µs    |
-| libyuv RGBA->YUV 4:2:0 |  429.36µs  |     2.70ms     |  846.69µs  |   707.33µs    |
-| utils RGBA->YUV 4:2:2  |  327.11µs  |    464.82µs    |   1.06ms   |   964.87µs    |
-| libyuv RGBA->YUV 4:2:2 |  616.29µs  |    4.3003ms    |   1.09ms   |   947.97µs    |
-| utils RGBA->YUV 4:4:4  |  378.49µs  |    534.87µs    |   1.09ms   |   974.29µs    |
+| utils RGB->YUV 4:2:0   |  255.25µs  |    354.25µs    |  525.34µs  |   722.87µs    |
+| libyuv RGB->YUV 4:2:0  |  306.80µs  |     3.62ms     |  674.50µs  |   972.52µs    |
+| utils RGBA->YUV 4:2:0  |  257.02µs  |    367.47µs    |  552.13µs  |   785.93µs    |
+| libyuv RGBA->YUV 4:2:0 |  429.36µs  |     2.70ms     |  508.78µs  |   707.33µs    |
+| utils RGBA->YUV 4:2:2  |  327.11µs  |    464.82µs    |  760.49µs  |   964.87µs    |
+| libyuv RGBA->YUV 4:2:2 |  616.29µs  |    4.3003ms    |  763.29µs  |   947.97µs    |
+| utils RGBA->YUV 4:4:4  |  378.49µs  |    534.87µs    |  917.78µs  |   974.29µs    |
 
 ### Decoding 8-bit
 
-| Conversion             | time(NEON) | Time(AVX2 Win) | Time(AVX2) | Time(AVX-512) | 
-|------------------------|:----------:|:--------------:|:----------:|:-------------:| 
-| utils YUV NV12->RGBA   |  377.59µs  |    359.11µs    |  917.52µs  |   736.21µs    | 
-| utils YUV NV12->RGB    |  273.38µs  |    339.53µs    |  817.71µs  |   654.37µs    | 
-| libyuv YUV NV12->RGB   |  621.11µs  |     5.46ms     |  979.96µs  |   800.85µs    | 
-| utils YUV 4:2:0->RGB   |  346.13µs  |    375.34µs    |  923.83µs  |   614.19µs    | 
-| libyuv YUV 4:2:0->RGB  |  675.72µs  |    5.8231ms    |   1.42ms   |    1.16ms     | 
-| utils YUV 4:2:0->RGBA  |  396.58µs  |    380.13µs    |  942.92µs  |   733.88µs    | 
-| libyuv YUV 4:2:0->RGBA |  710.88µs  |    557.44µs    |   1.03ms   |   870.64µs    | 
-| utils YUV 4:2:2->RGBA  |  438.19µs  |    410.71µs    |   1.10ms   |   824.69µs    | 
-| libyuv YUV 4:2:2->RGBA |  734.25µs  |    579.24µs    |   1.04ms   |   851.24µs    | 
-| utils YUV 4:4:4->RGBA  |  429.60µs  |    366.85µs    |   1.10ms   |   819.17µs    | 
-| libyuv YUV 4:4:4->RGBA |  596.55µs  |    525.90µs    |  963.66µs  |   803.62µs    | 
-| utils YUV 4:0:0->RGBA  |  220.67µs  |    254.83µs    |  651.88µs  |   600.43µs    | 
-| libyuv YUV 4:0:0->RGBA |  522.71µs  |    1.8204ms    |  635.61µs  |   525.56µs    | 
+The Linux AVX2 libyuv benchmarks use `NV12ToRAW` and `I420ToRAW` for RGB output. The earlier harness used `NV21ToABGR` (four bytes per pixel) and `I420ToRGB24` (BGR) for those rows.
 
-YUV 16 bit-depth conversion
+| Conversion             | time(NEON) | Time(AVX2 Win) | Time(AVX2) | Time(AVX-512) |
+|------------------------|:----------:|:--------------:|:----------:|:-------------:|
+| utils YUV NV12->RGBA   |  377.59µs  |    359.11µs    |  424.82µs  |   736.21µs    |
+| utils YUV NV12->RGB    |  273.38µs  |    339.53µs    |  381.36µs  |   654.37µs    |
+| libyuv YUV NV12->RGB   |  621.11µs  |     5.46ms     |  954.86µs  |   800.85µs    |
+| utils YUV NV16->RGB    |     —      |       —        |  406.03µs  |       —       |
+| utils YUV NV16->RGBA   |     —      |       —        |  444.38µs  |       —       |
+| utils YUV NV24->RGB    |     —      |       —        |  453.25µs  |       —       |
+| utils YUV NV24->RGBA   |     —      |       —        |  474.04µs  |       —       |
+| utils YUV 4:2:0->RGB   |  346.13µs  |    375.34µs    |  379.38µs  |   614.19µs    |
+| libyuv YUV 4:2:0->RGB  |  675.72µs  |    5.8231ms    |   1.01ms   |    1.16ms     |
+| utils YUV 4:2:0->RGBA  |  396.58µs  |    380.13µs    |  412.08µs  |   733.88µs    |
+| libyuv YUV 4:2:0->RGBA |  710.88µs  |    557.44µs    |  718.42µs  |   870.64µs    |
+| utils YUV 4:2:2->RGB   |     —      |       —        |  389.61µs  |       —       |
+| utils YUV 4:2:2->RGBA  |  438.19µs  |    410.71µs    |  459.58µs  |   824.69µs    |
+| libyuv YUV 4:2:2->RGBA |  734.25µs  |    579.24µs    |  724.12µs  |   851.24µs    |
+| utils YUV 4:4:4->RGB   |     —      |       —        |  393.77µs  |       —       |
+| utils YUV 4:4:4->RGBA  |  429.60µs  |    366.85µs    |  424.46µs  |   819.17µs    |
+| libyuv YUV 4:4:4->RGBA |  596.55µs  |    525.90µs    |  670.73µs  |   803.62µs    |
+| utils YUV 4:0:0->RGB   |  141.10µs  |       —        |  172.48µs  |       —       |
+| utils YUV 4:0:0->RGBA  |  186.21µs  |    254.83µs    |  238.21µs  |   600.43µs    |
+| utils YA->RGB          |  140.70µs  |       —        |  174.03µs  |       —       |
+| utils YA->RGBA         |  181.89µs  |       —        |  270.33µs  |       —       |
+| libyuv YUV 4:0:0->RGBA |  522.71µs  |    1.8204ms    |  311.83µs  |   525.56µs    |
 
-```bash
-cargo bench --bench yuv16 --manifest-path ./app/Cargo.toml --features rdm
-```
-
-AVX-512 tests performed on `AWS c5.large` with Ubuntu 24.04 instance with command
-
-```bash
-cargo +nightly bench --bench yuv16 --manifest-path ./app/Cargo.toml --features nightly_avx512
-```
+The 4:0:0 and YA timings use limited-range luma on an Apple M3 Pro (NEON) and AMD EPYC 7R13 (Linux AVX2). YA supplies a separate alpha plane. `yuv400_alpha_to_rgb` discards alpha without compositing, and `yuv400_alpha_to_rgba` copies it unchanged.
 
 ### Encoding 10-bit
 
-10-bit encoding is not implemented in `libyuv`
+libyuv does not implement these 10-bit encoders.
 
 |                            | time(NEON) | Time(AVX2 Win) | Time(AVX2) | Time(AVX-512) |
 |----------------------------|:----------:|:--------------:|:----------:|:-------------:|
-| utils RGB10->YUV10 4:2:0   |  502.65µs  |    745.02µs    |   1.88ms   |    1.21ms     |
+| utils RGB10->YUV10 4:2:0   |  502.65µs  |    745.02µs    |  946.74µs  |    1.21ms     |
 | libyuv RGB10->YUV10 4:2:0  |     x      |       x        |     x      |       x       |
-| utils RGBA10->YUV10 4:2:0  |  605.45µs  |    807.89µs    |   2.03ms   |    1.57ms     |
+| utils RGBA10->YUV10 4:2:0  |  605.45µs  |    807.89µs    |   1.15ms   |    1.57ms     |
 | libyuv RGBA10->YUV10 4:2:0 |     x      |       x        |     x      |       x       |
-| utils RGBA10->YUV10 4:2:2  |  769.08µs  |     1.04ms     |   2.51ms   |    1.83ms     |
+| utils RGBA10->YUV10 4:2:2  |  769.08µs  |     1.04ms     |   1.41ms   |    1.83ms     |
 | libyuv RGBA10->YUV10 4:2:2 |     x      |       x        |     x      |       x       |
-| utils RGBA10->YUV10 4:4:4  |  600.56µs  |     1.12ms     |   2.82ms   |    2.03ms     |
+| utils RGBA10->YUV10 4:4:4  |  600.56µs  |     1.12ms     |   1.45ms   |    2.03ms     |
 
 ### Decoding 10-bit
 
-|                           | time(NEON) | Time(AVX2 Win) | Time(AVX2) | Time(AVX-512) |
+The yuvutils benchmarks use limited-range BT.601. RGB8 and RGBA8 store one byte per channel. RGB10 and RGBA10 store each 10-bit channel in a 16-bit word.
+
+The RGB8 and RGBA8 timings below use a 1997 × 1331 frame on the Apple M3 Pro (NEON) and AMD EPYC 7R13 (Linux AVX2).
+
+#### Planar
+
+| Conversion                | Time(NEON) | Time(AVX2 Win) | Time(AVX2) | Time(AVX-512) |
 |---------------------------|:----------:|:--------------:|:----------:|:-------------:|
-| utils YUV10 4:2:0->RGB10  |  596.78µs  |    662.38µs    |   1.76ms   |    1.23ms     |
-| libyuv YUV10 4:2:0->RGB10 |     x      |       x        |     x      |       x       |
-| utils YUV10 4:2:0->RGBA10 |  727.52µs  |    670.15µs    |   1.92ms   |    1.59ms     |
-| utils YUV10 4:2:0->RGBA8  |  765.23µs  |    492.63µs    |   1.36ms   |   900.10µs    |
-| libyuv YUV10 4:2:0->RGBA8 |   1.54ms   |    6.8641ms    |   1.16ms   |   966.94µs    |
-| utils YUV10 4:2:2->RGBA10 |  746.51µs  |    787.41µs    |   2.02ms   |    1.61ms     |
-| utils YUV10 4:2:2->RGBA8  |  799.25µs  |    438.14µs    |   1.23ms   |   972.19µs    |
-| libyuv YUV10 4:2:2->RGBA8 |   1.55ms   |    6.8374ms    |   1.21ms   |   991.23µs    |
-| utils YUV10 4:4:4->RGBA10 |  953.73µs  |    848.02µs    |   2.26ms   |   1.8639ms    |
+| utils YUV10 4:2:0->RGB10  |  457.94µs  |    662.38µs    |  811.75µs  |    1.23ms     |
+| utils YUV10 4:2:0->RGBA10 |  591.92µs  |    670.15µs    |  843.44µs  |    1.59ms     |
+| utils YUV10 4:2:0->RGB8   |  629.71µs  |       —        |  605.25µs  |       —       |
+| utils YUV10 4:2:0->RGBA8  |  671.30µs  |    492.63µs    |  530.23µs  |   900.10µs    |
+| libyuv YUV10 4:2:0->RGBA8 |   1.36ms   |    6.8641ms    |  778.87µs  |   966.94µs    |
+| utils YUV10 4:2:2->RGB10  |  560.44µs  |       —        |  873.06µs  |       —       |
+| utils YUV10 4:2:2->RGBA10 |  678.57µs  |    787.41µs    |  962.60µs  |    1.61ms     |
+| utils YUV10 4:2:2->RGB8   |  628.43µs  |       —        |  661.78µs  |       —       |
+| utils YUV10 4:2:2->RGBA8  |  695.29µs  |    438.14µs    |  607.88µs  |   972.19µs    |
+| libyuv YUV10 4:2:2->RGBA8 |   1.36ms   |    6.8374ms    |  777.54µs  |   991.23µs    |
+| utils YUV10 4:4:4->RGB10  |  512.02µs  |       —        |  812.52µs  |       —       |
+| utils YUV10 4:4:4->RGBA10 |  623.53µs  |    848.02µs    |   1.07ms   |   1.8639ms    |
+| utils YUV10 4:4:4->RGB8   |  659.99µs  |       —        |  540.74µs  |       —       |
+| utils YUV10 4:4:4->RGBA8  |  698.61µs  |       —        |  514.73µs  |       —       |
 
 ### Geometry and mirroring
 
-```bash
-cargo bench --bench geometry --manifest-path ./app/Cargo.toml
-```
-
 |                          | time(NEON) | Time(AVX2 Win) | Time(AVX2) |
 |--------------------------|:----------:|:--------------:|:----------:|
-| utils Rotate 90 RGBA8    |  560.74µs  |    655.43µs    |   2.50ms   |
-| libyuv Rotate 90 RGBA8   |   1.84ms   |     1.01ms     |   2.86ms   |
-| utils Rotate 90 Plane8   |  215.43µs  |    387.44µs    |   1.05ms   |
-| libyuv Rotate 90 Plane8  |  291.15µs  |    416.52µs    |   1.06ms   |
-| utils Rotate 180 RGBA8   |  326.44µs  |    506.35µs    |  657.93µs  |
-| libyuv Rotate 180 RGBA8  |  378.70µs  |    512.83µs    |  669.12µs  |
-| utils Rotate 180 Plane8  |  61.02µs   |    127.26µs    |  227.66µs  |
-| libyuv Rotate 180 Plane8 |  94.11µs   |    418.83µs    |  233.66µs  |
-| utils Rotate 270 RGBA8   |  564.78µs  |    652.83µs    |   2.57ms   |
-| libyuv Rotate 270 RGBA8  |   1.99ms   |     1.03ms     |   3.06ms   |
+| utils Rotate 90 RGBA8    |  560.74µs  |    655.43µs    |   1.07ms   |
+| libyuv Rotate 90 RGBA8   |   1.84ms   |     1.01ms     |   3.11ms   |
+| utils Rotate 90 Plane8   |  215.43µs  |    387.44µs    |   1.16ms   |
+| libyuv Rotate 90 Plane8  |  291.15µs  |    416.52µs    |  312.92µs  |
+| utils Rotate 180 RGBA8   |  326.44µs  |    506.35µs    |  367.78µs  |
+| libyuv Rotate 180 RGBA8  |  378.70µs  |    512.83µs    |  655.57µs  |
+| utils Rotate 180 Plane8  |  61.02µs   |    127.26µs    |  105.25µs  |
+| libyuv Rotate 180 Plane8 |  94.11µs   |    418.83µs    |  110.80µs  |
+| utils Rotate 270 RGBA8   |  564.78µs  |    652.83µs    |   1.05ms   |
+| libyuv Rotate 270 RGBA8  |   1.99ms   |     1.03ms     |   3.04ms   |
 
 This project is licensed under either of
 
